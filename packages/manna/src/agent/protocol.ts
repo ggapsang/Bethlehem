@@ -39,7 +39,13 @@ export type HostMsg =
   | { type: 'reveal'; fp: Fingerprint; region?: Region; steps: Step[]; quick: boolean; rid: number }
   | { type: 'setPath'; steps: Step[] }
   /** 화면 녹화 중 — 포인터 · 키 입력을 알려 달라 (조작 표시) */
-  | { type: 'trace'; on: boolean };
+  | { type: 'trace'; on: boolean }
+  /** 피커 위 휠 — 화면을 굴린다 (화면은 다른 출처라 테라리움이 직접 굴리지 못한다) */
+  | { type: 'scroll'; dx: number; dy: number }
+  /** 스테이지 배율 — 화면이 줄어 보이는 만큼 캔버스(3D)를 덜 그리게 devicePixelRatio 를 맞춘다 */
+  | { type: 'scale'; s: number }
+  /** 마우스가 테라리움 쪽에 있다 — 다음에 화면 안에서 움직이면 다시 'enter' 를 알린다 */
+  | { type: 'pointerOut' };
 
 export type AgentMsg =
   | { type: 'ready'; url: string; title: string }
@@ -47,5 +53,7 @@ export type AgentMsg =
   | { type: 'frame'; rects: Record<string, RectTuple> }
   | { type: 'key'; phase: 'down' | 'up'; key: string; ctrl: boolean; shift: boolean; meta: boolean; alt: boolean; repeat: boolean; typing: boolean }
   | { type: 'reply'; rid: number; data: unknown }
+  /** 마우스가 밖에서 화면 안으로 들어왔다 — 화면이 다른 프로세스면 테라리움 쪽 요소는 떠났다는 신호(pointerleave)를 못 받는다 */
+  | { type: 'enter'; x: number; y: number }
   /** 조작 — 화면 뷰포트 좌표. key 는 보일 글자(조합이면 "Ctrl+S"), text 는 이어 친 글자인지 */
   | { type: 'input'; ev: 'move' | 'down' | 'up' | 'key'; x: number; y: number; key?: string; text?: boolean };

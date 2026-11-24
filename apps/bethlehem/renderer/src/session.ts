@@ -82,6 +82,7 @@ export const host: Host = {
   runtime: () => api.runtime(),
   capture: (r) => api.capture(r),
   site: { partition: 'persist:terrarium-sites' },
+  screenUrl: (key) => `terr-screen://${key}/`,
   async snapshotSite(guestId) {
     const s = await api.siteSnapshot(guestId);
     return { entry: s.version.entry, external: s.version.external, blobs: s.blobs };

@@ -1,11 +1,13 @@
 /* Bethlehem 메인 프로세스 — 창, 작업 폴더, 파일 입출력, 화면 패키징, URL 화면(webview), 녹화 허용
  * 사용자에게 보이는 이름은 "테라리움"이다. Bethlehem·Manna 는 코드 안에서만 쓴다.
  *
- * 보안: 폴더 화면은 작성 UI 와 같은 출처(srcdoc)에서 돈다. 그래서 메인 프로세스는 사용자가 대화상자로 고르거나
+ * 보안: 폴더 화면은 terr-screen:// iframe(다른 출처 · 다른 프로세스, ARCHITECTURE D-66)이라 이 API 에 닿지 않는다. 그래도 메인 프로세스는 사용자가 대화상자로 고르거나
  * 끌어다 놓은 경로, 예전에 그렇게 고른 최근 목록과 작업 폴더만 읽고 쓴다. URL 화면은 별도 세션의 webview 에서
  * 돌고 이 API 에 닿지 않는다.
  */
-import { app, BrowserWindow, dialog, ipcMain, Menu, net, session, shell, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, session, shell, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from 'electron';
+// 폴더 화면의 부트 문서 — terr-screen:// 로 준다 (packages/manna/src/stage/boot.ts, npm run build:agent)
+import BOOT_JS from '../../../out/agent/boot.js?raw';
 import { createHash } from 'node:crypto';
 import { existsSync, watch } from 'node:fs';
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
@@ -34,6 +36,15 @@ app.setName('Terrarium');
 // 다른 창에 가려져도 화면을 계속 그린다 — 가려진 창은 Windows 가 그리기를 멈춰 녹화 · 멈춤 그림이 비는 일이 있다
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
+// GPU 가 둘인 노트북 — 3D 화면이 내장 그래픽이 아니라 성능 GPU 로 그려지게
+app.commandLine.appendSwitch('force_high_performance_gpu');
+/* 폴더 화면은 terr-screen://<문서 열쇠>/ 에 띄운다 — 테라리움(file://)과 다른 사이트라 Chromium 이 따로 프로세스에 둔다.
+   그래서 화면의 3D · 스크립트가 무거워도 테라리움 UI(타자 · 패널)가 버벅이지 않는다 (ARCHITECTURE D-66, docs/PERFORMANCE.md).
+   이 주소가 주는 것은 부트 문서 하나뿐이다. 화면 파일은 렌더러가 postMessage 로 부트 문서에 넘긴다 */
+const SCREEN_SCHEME = 'terr-screen';
+protocol.registerSchemesAsPrivileged([{ scheme: SCREEN_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
+const BOOT_HTML = `<!doctype html><html><head><meta charset="utf-8"><script>${BOOT_JS.replace(/<\/(script)/gi, '<\\/$1')}</script></head><body></body></html>`;
+
 /** 실행본(run/)에서는 main 옆에, 소스 트리(out/)에서는 저장소 안의 자리에 있다 */
 const beside = (rel: string, inRepo: string) => (existsSync(join(here, '..', rel)) ? join(here, '..', rel) : join(root, inRepo));
 const ICON = beside('resources/icon-256.png', 'apps/bethlehem/resources/icon-256.png');
@@ -729,6 +740,7 @@ ipcMain.on('close-now', (e) => {
 });
 
 app.whenReady().then(async () => {
+  protocol.handle(SCREEN_SCHEME, () => new Response(BOOT_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } }));
   Menu.setApplicationMenu(buildMenu(() => activeProject()?.win ?? null, () => createWindow()));
   await loadSettings();
   // 녹화 — 화면 공유를 요청하면 묻지 않고 이 창(요청한 프레임)을 건넨다

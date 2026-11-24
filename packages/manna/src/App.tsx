@@ -6,7 +6,7 @@ import type { ComponentChildren } from 'preact';
 import type { Host } from './host';
 import { flushAutosave, scheduleAutosave } from './host';
 import { onKeyDown, onKeyUp, setKeyHost } from './keys';
-import { Stage } from './stage/Stage';
+import { SCREEN_POINTER, Stage } from './stage/Stage';
 import type { WindowTools } from './stage/ScreenTabs';
 import {
   askName, dirty, fullscreen, holdPick, mode, panelMode, panelWidth, rev, screen, setPanelMode, setPanelWidth, setUser, theme,
@@ -56,13 +56,30 @@ export function App({ host, start, tabTools, versionTools, screenActions, empty,
       }
     };
     const onFs = () => (fullscreen.value = !!document.fullscreenElement);
+    /* 테라리움 쪽에서 누른 채 끄는 동안(탭 · 핀 · 카드 · 폭 손잡이 …)은 품은 화면이 마우스를 받지 않게 한다 —
+       화면은 다른 프로세스라, 그 위로 지나가는 움직임 · 놓기가 화면으로 가 버려 끌기가 끊긴다 (styles.css .is-pointer-down) */
+    const root = document.documentElement;
+    const press = (e: PointerEvent) => e.button === 0 && root.classList.add('is-pointer-down');
+    const release = () => root.classList.remove('is-pointer-down');
+    const stray = (e: PointerEvent) => e.buttons === 0 && release();
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', blur);
     window.addEventListener('pointermove', mods, true);
     window.addEventListener('beforeunload', onLeave);
     document.addEventListener('fullscreenchange', onFs);
+    window.addEventListener('pointerdown', press, true);
+    window.addEventListener('pointerup', release, true);
+    window.addEventListener('pointercancel', release, true);
+    window.addEventListener('pointermove', stray, true);
+    window.addEventListener('blur', release);
     return () => {
+      window.removeEventListener('pointerdown', press, true);
+      window.removeEventListener('pointerup', release, true);
+      window.removeEventListener('pointercancel', release, true);
+      window.removeEventListener('pointermove', stray, true);
+      window.removeEventListener('blur', release);
+      release();
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', blur);
@@ -166,15 +183,40 @@ function FloatPanel({ width, rail, head, host }: { width: number; rail: boolean;
   const [quiet, setQuiet] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>();
+  /** 걸어 둔 것 — 펴기('on') · 접기('off') */
+  const pending = useRef<'on' | 'off' | null>(null);
+  const hoverNow = useRef(false);
+  hoverNow.current = hover;
   const on = (ms: number) => {
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => setHover(true), ms);
+    pending.current = 'on';
+    timer.current = setTimeout(() => {
+      pending.current = null;
+      setHover(true);
+    }, ms);
   };
   const off = () => {
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => setHover(false), 350);
+    pending.current = 'off';
+    timer.current = setTimeout(() => {
+      pending.current = null;
+      setHover(false);
+    }, 350);
+  };
+  /* 움직임으로도 — 화면(다른 프로세스)에서 곧장 넘어오면 pointerenter 가 오지 않는다 */
+  const nudge = (ms: number) => {
+    if (pending.current === 'off' || (!hoverNow.current && pending.current !== 'on')) on(ms);
   };
   useEffect(() => () => clearTimeout(timer.current), []);
+  /* 마우스가 화면 안으로 들어갔다 — 화면이 다른 프로세스면 pointerleave 가 오지 않는다 */
+  useEffect(() => {
+    const left = () => {
+      setQuiet(false);
+      off();
+    };
+    window.addEventListener(SCREEN_POINTER, left);
+    return () => window.removeEventListener(SCREEN_POINTER, left);
+  }, []);
   /* 글을 쓰는 중(입력 칸 · 편집기에 포커스) — 마우스가 나가도 접지 않는다 */
   const editing = (el: Element | null) => !!el?.closest?.('input, textarea, select, [contenteditable="true"], [contenteditable=""], .cm-editor');
   const onFocusIn = (e: FocusEvent) => setWork(editing(e.target as Element));
@@ -210,6 +252,7 @@ function FloatPanel({ width, rail, head, host }: { width: number; rail: boolean;
           class={`panel-rail ${open ? 'is-open' : ''}`}
           aria-label="Comment 번호 — 마우스를 대면 패널이 뜬다"
           onPointerEnter={() => on(120)}
+          onPointerMove={() => nudge(120)}
           onPointerLeave={() => {
             setQuiet(false);
             off();
@@ -228,13 +271,14 @@ function FloatPanel({ width, rail, head, host }: { width: number; rail: boolean;
           <MarkerStrip />
         </aside>
       ) : (
-        <div class="panel-hot" aria-hidden="true" onPointerEnter={() => on(0)} onPointerLeave={off} />
+        <div class="panel-hot" aria-hidden="true" onPointerEnter={() => on(0)} onPointerMove={() => nudge(0)} onPointerLeave={off} />
       )}
       <div
         ref={box}
         class={`panel-float ${rail ? 'by-rail' : ''} ${open ? 'is-open' : ''}`}
         style={{ width: `${width}px` }}
         onPointerEnter={() => on(0)}
+        onPointerMove={() => nudge(0)}
         onPointerLeave={off}
         onPointerDown={onDown}
         onFocusIn={onFocusIn}

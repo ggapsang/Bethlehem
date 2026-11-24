@@ -26,6 +26,9 @@ export interface Host {
   capture?(rect: { x: number; y: number; width: number; height: number }): Promise<{ bytes: Uint8Array; w: number; h: number } | null>;
   /** URL 화면을 실시간으로 띄울 수 있으면 (Bethlehem 의 webview). 없으면 담아 둔 사본을 띄운다 */
   site?: { partition: string };
+  /** 폴더 화면을 띄울 따로 된 출처의 주소 (Bethlehem: terr-screen://<열쇠>/ — 부트 문서를 준다). 그 출처는 테라리움과 다른
+   *  프로세스에서 돈다(ARCHITECTURE D-66). 없으면 srcdoc 으로 같은 출처에 띄운다 */
+  screenUrl?(key: string): string;
   /** 실시간 사이트의 지금 모습을 보낸 파일용 사본으로 */
   snapshotSite?(guestId: number): Promise<SiteSnap | null>;
   /** 따로 내보내기 — 지금 문서와 상관없는 새 파일로 (현재 탭만 저장). 없으면 브라우저 저장 대화상자나 다운로드 */

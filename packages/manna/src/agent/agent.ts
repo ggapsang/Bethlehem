@@ -267,8 +267,29 @@ type Win = Window & typeof globalThis;
     return region ? new DOMRect(r.left + region.x * r.width, r.top + region.y * r.height, region.w * r.width, region.h * r.height) : r;
   };
 
+  /* 캔버스 밝기 — 캔버스(특히 WebGL)에서 픽셀을 읽으면 GPU 가 그리던 것을 멈추고 넘겨줘야 해서 그 프레임이 끊긴다.
+     그래서 한 번 잴 때 캔버스 하나는 한 번만, 작게 줄여 읽고 그 그림에서 마커 자리들을 본다 */
   const probe = document.createElement('canvas');
-  probe.width = probe.height = 1;
+  const PROBE_W = 48;
+  let snaps = new Map<HTMLCanvasElement, { data: Uint8ClampedArray; w: number; h: number } | null>();
+  const snapOf = (cv: HTMLCanvasElement) => {
+    if (snaps.has(cv)) return snaps.get(cv)!;
+    let snap: { data: Uint8ClampedArray; w: number; h: number } | null = null;
+    try {
+      const w = PROBE_W;
+      const h = Math.max(1, Math.round((PROBE_W * cv.height) / Math.max(1, cv.width)));
+      probe.width = w;
+      probe.height = h;
+      const ctx = probe.getContext('2d', { willReadFrequently: true })!;
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(cv, 0, 0, w, h);
+      snap = { data: ctx.getImageData(0, 0, w, h).data, w, h };
+    } catch {
+      /* 오염된 캔버스 */
+    }
+    snaps.set(cv, snap);
+    return snap;
+  };
   const lum = (r: number, g: number, b: number) => (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
   const parseRgb = (c: string) => {
     const m = /rgba?\(\s*([\d.]+)[ ,]+([\d.]+)[ ,]+([\d.]+)(?:[ ,/]+([\d.]+%?))?\s*\)/.exec(c);
@@ -296,16 +317,14 @@ type Win = Window & typeof globalThis;
       for (const el of d.elementsFromPoint(px, py)) {
         if (innerDoc(el)) continue;
         if (el.tagName === 'CANVAS') {
-          try {
-            const cv = el as HTMLCanvasElement;
+          const cv = el as HTMLCanvasElement;
+          const snap = snapOf(cv);
+          if (snap) {
             const r = cv.getBoundingClientRect();
-            const ctx = probe.getContext('2d', { willReadFrequently: true })!;
-            ctx.clearRect(0, 0, 1, 1);
-            ctx.drawImage(cv, ((px - r.left) / r.width) * cv.width, ((py - r.top) / r.height) * cv.height, 1, 1, 0, 0, 1, 1);
-            const p = ctx.getImageData(0, 0, 1, 1).data;
-            if (p[3] > 128) return lum(p[0], p[1], p[2]);
-          } catch {
-            /* 오염된 캔버스 */
+            const sx = Math.min(snap.w - 1, Math.max(0, Math.floor(((px - r.left) / Math.max(1, r.width)) * snap.w)));
+            const sy = Math.min(snap.h - 1, Math.max(0, Math.floor(((py - r.top) / Math.max(1, r.height)) * snap.h)));
+            const i = (sy * snap.w + sx) * 4;
+            if (snap.data[i + 3] > 128) return lum(snap.data[i], snap.data[i + 1], snap.data[i + 2]);
           }
           continue;
         }
@@ -335,8 +354,12 @@ type Win = Window & typeof globalThis;
       }
       return;
     }
-    const sampleTone = t - lastTone > 500;
-    if (sampleTone) lastTone = t;
+    // 마커 밝기는 1초에 한 번 (캔버스마다 한 번 읽는다)
+    const sampleTone = t - lastTone > 1000;
+    if (sampleTone) {
+      lastTone = t;
+      snaps = new Map();
+    }
     const rects: Record<string, RectTuple> = {};
     for (const a of anchors) {
       let c = cache.get(a.id);
@@ -481,6 +504,13 @@ type Win = Window & typeof globalThis;
       }
       case 'setPath':
         return resetPath(m.steps);
+      case 'scroll':
+        return window.scrollBy(m.dx, m.dy);
+      case 'scale':
+        return setScale(m.s);
+      case 'pointerOut':
+        pointerIn = false;
+        return;
     }
   };
 
@@ -499,6 +529,7 @@ type Win = Window & typeof globalThis;
     const t = e.target as HTMLElement | null;
     return !!t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable);
   };
+  let pointerIn = false;
   const listen = (win: Win, doc: Document) => {
     // 화면 녹화 중 포인터 · 키 — 좌표는 엔트리 기준으로
     const point = (ev: 'move' | 'down' | 'up') => (e: PointerEvent) => {
@@ -540,6 +571,19 @@ type Win = Window & typeof globalThis;
     win.addEventListener('keydown', onKey('down'), true);
     win.addEventListener('keyup', onKey('up'), true);
     if (doc === ROOT) {
+      // 밖(테라리움)에서 들어온 포인터 — 떠 있는 패널 등이 접히게 알린다
+      // 화면이 다른 프로세스면 들고 나는 신호가 서로 닿지 않는다 — 테라리움이 '밖' 이라 알려 주면, 다음 움직임에서 '들어왔다' 고 알린다
+      const entered = (e: PointerEvent) => {
+        if (pointerIn) return;
+        pointerIn = true;
+        send({ type: 'enter', x: e.clientX, y: e.clientY });
+      };
+      doc.addEventListener('pointerover', (e) => {
+        if (e.relatedTarget) return;
+        pointerIn = false;
+        entered(e);
+      }, true);
+      win.addEventListener('pointermove', entered, true);
       win.addEventListener('blur', () => send({ type: 'key', phase: 'up', key: 'Control', ctrl: false, shift: false, meta: false, alt: false, repeat: false, typing: false }));
     }
   };
@@ -557,6 +601,7 @@ type Win = Window & typeof globalThis;
     wins.set(doc, { win, clock });
     if (paused) clock.pause();
     blockPointerLock(win);
+    hookDpr(win);
     listen(win, doc);
     try {
       win.__manna = Object.assign(win.__manna ?? {}, { hookChild });
@@ -564,6 +609,33 @@ type Win = Window & typeof globalThis;
       /* 무시 */
     }
   }
+
+  /* ── 그리는 해상도 — 스테이지는 화면(1920×1080 등)을 줄여 보인다. 줄어 보이는 만큼 캔버스(WebGL · 2D)가 덜 그리게
+     devicePixelRatio 를 (모니터 배율 × 스테이지 배율)로 보인다. 보이는 픽셀보다 많이 그리던 GPU 일이 그만큼 준다.
+     값이 바뀌면 resize 를 한 번 내서 화면이 캔버스 크기를 다시 잡게 한다 */
+  function hookDpr(win: Win): void {
+    try {
+      const own = Object.getOwnPropertyDescriptor(win, 'devicePixelRatio');
+      const nativeGet = own?.get ? own.get.bind(win) : () => (own?.value as number) ?? 1;
+      Object.defineProperty(win, 'devicePixelRatio', { configurable: true, get: () => Math.max(0.25, nativeGet() * dprScale) });
+    } catch {
+      /* 바꿀 수 없는 창 */
+    }
+  }
+  let dprScale = Math.min(1, Math.max(0.25, Number((window as { __terrScale?: number }).__terrScale) || 1));
+  function setScale(s: number): void {
+    const next = Math.min(1, Math.max(0.25, Math.round(s * 20) / 20));
+    if (Math.abs(next - dprScale) < 0.05) return;
+    dprScale = next;
+    for (const { win } of live().values()) {
+      try {
+        win.dispatchEvent(new Event('resize'));
+      } catch {
+        /* 무시 */
+      }
+    }
+  }
+  hookDpr(window as Win);
 
   listen(window as Win, ROOT);
   window.__manna = Object.assign(window.__manna ?? {}, { pause, resume, isPaused: () => paused, hookChild });

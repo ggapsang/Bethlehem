@@ -30,6 +30,8 @@ export const pinPanel = () => {
 export async function pinnedContext(br: Browser, o: BrowserContextOptions): Promise<BrowserContext> {
   const ctx = await br.newContext(o);
   await ctx.addInitScript(pinPanel);
+  // SMOKE_SANDBOX=1 — 브라우저 문서도 화면을 다른 프로세스(sandbox iframe)로 띄워 본다 (작성 프로그램과 같은 입력 · 그리기 길)
+  if (process.env.SMOKE_SANDBOX) await ctx.addInitScript(() => { try { if (window.top === window) localStorage.setItem('terr.screenSandbox', '1'); } catch { /* 화면 안 */ } });
   return ctx;
 }
 
@@ -166,6 +168,7 @@ export async function openDoc(file = DOC, name = '검증봇', frame = true): Pro
   running.getStore()?.cleanup.push(() => ctx.close());
   ctx.setDefaultTimeout(8000);
   await ctx.addInitScript(pinPanel);
+  if (process.env.SMOKE_SANDBOX) await ctx.addInitScript(() => { try { if (window.top === window) localStorage.setItem('terr.screenSandbox', '1'); } catch { /* 화면 안 */ } });
   await ctx.addInitScript(() => {
     Object.defineProperty(window, 'showSaveFilePicker', { value: undefined });
     if (window.top !== window) return;

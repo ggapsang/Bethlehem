@@ -1048,3 +1048,6 @@ body.is-capturing .link-bar, body.is-capturing .rec-bar, body.is-capturing .toas
 }
 .toolbar.is-tight .sc-more-wrap.is-open .sc-opt { display: flex; }
 .toolbar.is-cramped :is(.tb-titlebox, .tb-ver, .logo) { display: none; }
+
+/* 테라리움 쪽에서 누른 채 끄는 동안 — 품은 화면(다른 프로세스)이 움직임 · 놓기를 가져가지 않게 (App.tsx) */
+.is-pointer-down .stage-iframe, .is-pointer-down .stage-webview { pointer-events: none; }

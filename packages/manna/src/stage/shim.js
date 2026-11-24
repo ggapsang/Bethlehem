@@ -6,8 +6,9 @@
  *   pages  : 패키지 안 HTML 페이지 → 미리 처리한 HTML (상대 경로를 그 페이지 기준으로 바꿔 둔 것). iframe 에 넣을 때 쓴다
  *   src    : 이 shim 의 소스 — 하위 페이지(iframe)에도 같은 shim 을 넣는다
  *   nested : 하위 페이지(엔트리 문서 안의 iframe)에서 도는가
+ *   store  : 화면의 localStorage — 테라리움이 기억해 둔 것 (엔트리만)
  */
-(function (map, base, pages, src, nested) {
+(function (map, base, pages, src, nested, store) {
   'use strict';
   var PKG = 'https://pkg.manna/';
   var PASS = /^(blob:|data:|javascript:|about:|mailto:|tel:|#)/i;
@@ -245,8 +246,105 @@
     try { window.parent.postMessage({ manna: 'navigate', url: abs }, '*'); } catch (err) { /* 무시 */ }
   });
 
+  /* 저장소 — 화면은 테라리움과 다른 출처(sandbox)라 브라우저의 localStorage · sessionStorage · 쿠키를 쓸 수 없다.
+     같은 모양의 것을 대신 둔다. localStorage 는 테라리움이 화면마다 기억한다(바뀌면 알린다). 하위 페이지는 엔트리 것을 같이 쓴다 */
+  function makeStorage(data, onChange) {
+    var api = {
+      getItem: function (k) { k = String(k); return Object.prototype.hasOwnProperty.call(data, k) ? data[k] : null; },
+      setItem: function (k, v) { data[String(k)] = String(v); if (onChange) onChange(); },
+      removeItem: function (k) { k = String(k); if (Object.prototype.hasOwnProperty.call(data, k)) { delete data[k]; if (onChange) onChange(); } },
+      clear: function () { for (var k in data) delete data[k]; if (onChange) onChange(); },
+      key: function (i) { var ks = Object.keys(data); return i >= 0 && i < ks.length ? ks[i] : null; },
+    };
+    if (!window.Proxy) return api;
+    return new Proxy(api, {
+      get: function (t, k) {
+        if (k === 'length') return Object.keys(data).length;
+        if (typeof k !== 'string' || Object.prototype.hasOwnProperty.call(api, k)) return t[k];
+        return Object.prototype.hasOwnProperty.call(data, k) ? data[k] : undefined;
+      },
+      set: function (t, k, v) { api.setItem(k, v); return true; },
+      deleteProperty: function (t, k) { api.removeItem(k); return true; },
+      has: function (t, k) { return Object.prototype.hasOwnProperty.call(api, k) || Object.prototype.hasOwnProperty.call(data, k); },
+      ownKeys: function () { return Object.keys(data); },
+      getOwnPropertyDescriptor: function (t, k) {
+        return Object.prototype.hasOwnProperty.call(data, k) ? { value: data[k], writable: true, enumerable: true, configurable: true } : undefined;
+      },
+    });
+  }
+  function nativeWorks(name) {
+    try { return !!window[name] && (window[name].getItem('__terr'), true); } catch (e) { return false; }
+  }
+  var storage = null;
+  if (nested) {
+    try { storage = window.parent.__manna.storage; } catch (e) { /* 엔트리에 닿지 못함 */ }
+  }
+  if (!storage) {
+    var lsData = {};
+    if (store) for (var sk in store) if (Object.prototype.hasOwnProperty.call(store, sk)) lsData[sk] = String(store[sk]);
+    var saveTimer = 0;
+    var onLs = function () {
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(function () {
+        try { window.parent.postMessage({ manna: 'storage', data: lsData }, '*'); } catch (e) { /* 무시 */ }
+      }, 300);
+    };
+    var cookies = {};
+    storage = { local: makeStorage(lsData, onLs), session: makeStorage({}, null), cookies: cookies };
+  }
+  if (!nativeWorks('localStorage')) {
+    try { Object.defineProperty(window, 'localStorage', { configurable: true, get: function () { return storage.local; } }); } catch (e) { /* 무시 */ }
+  }
+  if (!nativeWorks('sessionStorage')) {
+    try { Object.defineProperty(window, 'sessionStorage', { configurable: true, get: function () { return storage.session; } }); } catch (e) { /* 무시 */ }
+  }
+  (function () {
+    try { document.cookie; return; } catch (e) { /* 출처가 없다 — 대신 둔다 */ }
+    try {
+      Object.defineProperty(document, 'cookie', {
+        configurable: true,
+        get: function () { return Object.keys(storage.cookies).map(function (k) { return k + '=' + storage.cookies[k]; }).join('; '); },
+        set: function (v) {
+          var first = String(v).split(';')[0];
+          var i = first.indexOf('=');
+          if (i < 0) return;
+          var k = first.slice(0, i).trim();
+          var val = first.slice(i + 1).trim();
+          if (/;\s*(expires=Thu, 01 Jan 1970|max-age=0)/i.test(String(v))) delete storage.cookies[k];
+          else storage.cookies[k] = val;
+        },
+      });
+    } catch (e) { /* 무시 */ }
+  })();
+
+  /* 스크립트가 location 으로 패키지 안 다른 페이지로 가려 할 때 — srcdoc 밖으로 나가면 깨진다. 막고 그 페이지를 연다 */
+  function pageFor(dest) {
+    var path = String(dest).split('#')[0].split('?')[0];
+    if (path.indexOf(PKG) === 0) return /\.html?$/i.test(path) && map[path] ? dest : null;
+    var rel = path.split('/').pop();
+    if (!rel) return null;
+    try { rel = decodeURIComponent(rel); } catch (e) { /* 그대로 */ }
+    var abs = absOf(rel);
+    var p2 = abs && abs.split('#')[0].split('?')[0];
+    return p2 && /\.html?$/i.test(p2) && map[p2] ? abs : null;
+  }
+  if (window.navigation && window.navigation.addEventListener) {
+    window.navigation.addEventListener('navigate', function (e) {
+      if (!e.cancelable || e.hashChange || e.downloadRequest != null) return;
+      if (e.navigationType !== 'push' && e.navigationType !== 'replace') return;
+      var to = pageFor(e.destination.url);
+      if (!to) return;
+      e.preventDefault();
+      if (nested) {
+        try { window.frameElement.src = to; } catch (err) { /* 무시 */ }
+        return;
+      }
+      try { window.parent.postMessage({ manna: 'navigate', url: to }, '*'); } catch (err) { /* 무시 */ }
+    });
+  }
+
   // 일시정지(시계)는 에이전트(agent.ts)가 맡는다
-  window.__manna = { resolve: resolve, misses: misses, report: report, map: map, pages: pages, src: src, base: base };
+  window.__manna = { resolve: resolve, misses: misses, report: report, map: map, pages: pages, src: src, base: base, storage: storage };
 
   /* 하위 페이지 — 화면 스크립트보다 먼저 엔트리의 에이전트에 이 창을 알린다(시계 · 클릭 기록 · 단축키 · 피커가 이 안까지) */
   if (nested) {

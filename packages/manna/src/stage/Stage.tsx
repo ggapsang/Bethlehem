@@ -20,7 +20,7 @@ import { addPin, applySiteSnapshot, stopSnipRecording } from '../actions';
 import { RecordingBar, StagePopover } from '../ui/Popover';
 import { RecEditor } from '../ui/RecEditor';
 import { iframeBridge, webviewBridge, type Bridge, type WebviewLike } from './bridge';
-import { prepareScreen } from './loader';
+import { loadInto, prepareScreen, saveScreenStorage, SCREEN_ALLOW, SCREEN_SANDBOX, screenKey } from './loader';
 import { StageHeader } from './StageHeader';
 import { ScreenTabs, type WindowTools } from './ScreenTabs';
 import { TraceLayer, type TraceInput } from './Trace';
@@ -94,6 +94,17 @@ export function Stage({ host, empty, tabTools, versionTools, screenActions, wind
   const pickBox = useRef<HTMLDivElement>(null);
   const dragBox = useRef<HTMLDivElement>(null);
   const bridge = useRef<Bridge | null>(null);
+  /* 마우스가 화면 안에 있다고 에이전트가 알렸다 — 테라리움 쪽에서 움직임이 오면 나왔다고 알려 준다(다른 프로세스라 서로 모른다) */
+  const pointerInScreen = useRef(false);
+  useEffect(() => {
+    const moved = () => {
+      if (!pointerInScreen.current) return;
+      pointerInScreen.current = false;
+      bridge.current?.send({ type: 'pointerOut' });
+    };
+    window.addEventListener('pointermove', moved, true);
+    return () => window.removeEventListener('pointermove', moved, true);
+  }, []);
   const rects = useRef<Record<string, RectTuple>>({});
   const readyWaiters = useRef<(() => void)[]>([]);
   const [fit, setFit] = useState<Fit>({ s: 1, ox: 0, oy: 0, h: 0 });
@@ -110,6 +121,7 @@ export function Stage({ host, empty, tabTools, versionTools, screenActions, wind
   fitRef.current = fit;
   useEffect(() => {
     stageScale.value = fit.s;
+    bridge.current?.send({ type: 'scale', s: fit.s });
   }, [fit.s]);
 
   rev.value;
@@ -277,6 +289,7 @@ export function Stage({ host, empty, tabTools, versionTools, screenActions, wind
       b.send({ type: 'resume' });
     }
     b.send({ type: 'trace', on: !!recording.peek() });
+    b.send({ type: 'scale', s: fitRef.current.s });
   };
 
   /* ── 에이전트와 잇기 — 지금 탭의 틀(FrameItem 이 띄워 둔 것)에 붙는다 ─────────── */
@@ -307,6 +320,17 @@ export function Stage({ host, empty, tabTools, versionTools, screenActions, wind
         paint();
       } else if (m.type === 'input') {
         traceFeed.current?.(m);
+      } else if (m.type === 'enter') {
+        // 화면 좌표 → 창 좌표. 그 자리를 테라리움 요소(떠 있는 패널 등)가 덮고 있으면 화면에 들어간 것이 아니다
+        const box = frameBox.current?.getBoundingClientRect();
+        const s = fitRef.current.s;
+        const x = (box?.left ?? 0) + m.x * s;
+        const y = (box?.top ?? 0) + m.y * s;
+        const top = document.elementFromPoint(x, y);
+        if (!top || top.closest('.stage-iframe, .stage-webview')) {
+          window.dispatchEvent(new Event(SCREEN_POINTER));
+          pointerInScreen.current = true;
+        } else bridge.current?.send({ type: 'pointerOut' });
       } else if (m.type === 'key') {
         // 녹화 중 화면 안에서 누른 키는 그 화면의 조작이다 — 테라리움 단축키로 받지 않는다
         if (recording.peek()) return;
@@ -631,7 +655,7 @@ export function Stage({ host, empty, tabTools, versionTools, screenActions, wind
     }
   };
 
-  const onWheel = (e: WheelEvent) => iframe.current?.contentWindow?.scrollBy(e.deltaX, e.deltaY);
+  const onWheel = (e: WheelEvent) => bridge.current?.send({ type: 'scroll', dx: e.deltaX, dy: e.deltaY });
 
   /* ↑ 부모 · ↓ 자식 — 피커 중이거나 작성 중일 때 (글을 쓰는 중이면 Alt+↑/↓) */
   useEffect(() => {
@@ -732,6 +756,7 @@ export function Stage({ host, empty, tabTools, versionTools, screenActions, wind
               active={on}
               style={r.style ?? innerStyle}
               partition={host.site?.partition}
+              screenUrl={host.screenUrl?.(screenKey(doc.peek().id))}
               onChange={refresh}
             />
           );
@@ -849,10 +874,36 @@ interface Alive {
 const MAX_ALIVE = 8;
 let aliveSeq = 0;
 
-function FrameItem({ rec, ver, title, active, style, partition, onChange }: {
-  rec: Alive; ver: ScreenVersion; title: string; active: boolean; style: Record<string, string>; partition?: string; onChange: () => void;
+/** 마우스가 화면 안으로 들어갔다 (에이전트가 알린다) — 화면이 다른 프로세스면 그 위의 테라리움 요소는 pointerleave 를 못 받으니 이것으로 대신 */
+export const SCREEN_POINTER = 'terr:screen-pointer';
+
+/** 시험용 — 브라우저에서도 화면을 다른 프로세스(sandbox)로 띄운다. 하위 페이지가 서로 닿지 못하므로 평소에는 쓰지 않는다 */
+const SANDBOX_TEST = (() => {
+  try {
+    return localStorage.getItem('terr.screenSandbox') === '1';
+  } catch {
+    return false;
+  }
+})();
+
+function FrameItem({ rec, ver, title, active, style, partition, screenUrl, onChange }: {
+  rec: Alive; ver: ScreenVersion; title: string; active: boolean; style: Record<string, string>; partition?: string; screenUrl?: string; onChange: () => void;
 }) {
+  const sandboxed = !screenUrl && SANDBOX_TEST;
   const el = useRef<HTMLElement>(null);
+  /** 화면의 localStorage 를 테라리움이 대신 기억하는 열쇠 — 문서 · 화면마다 */
+  const storeKey = `${doc.peek().id}:${rec.screen}`;
+  /* shim 이 화면의 localStorage 가 바뀌었다고 알려 온다 */
+  useEffect(() => {
+    if (rec.live) return;
+    const onMsg = (e: MessageEvent) => {
+      const f = el.current as HTMLIFrameElement | null;
+      if (!f || e.source !== f.contentWindow || e.data?.manna !== 'storage') return;
+      saveScreenStorage(storeKey, e.data.data as Record<string, string>);
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, [storeKey]);
   // 다리 — 틀이 살아 있는 동안 하나. 다 떴는지 · 주소가 바뀌었는지는 숨어 있어도 기억한다
   useLayoutEffect(() => {
     const e = el.current;
@@ -883,13 +934,17 @@ function FrameItem({ rec, ver, title, active, style, partition, onChange }: {
     rec.error = null;
     rec.warnings = [];
     onChange();
-    prepareScreen(ver, blobs, rec.page ?? undefined)
+    prepareScreen(ver, blobs, rec.page ?? undefined, storeKey)
       .then((p) => {
-        if (!alive) return p.dispose();
-        dispose = p.dispose;
+        if (!alive) return;
         rec.warnings = p.warnings;
         if (p.warnings.length) onChange();
-        f.srcdoc = p.srcdoc;
+        p.files.scale = stageScale.peek();
+        dispose = loadInto(f, p, (message) => {
+          rec.error = message;
+          rec.ready = true;
+          onChange();
+        }, screenUrl);
       })
       .catch((e: Error) => {
         rec.error = e.message;
@@ -914,21 +969,24 @@ function FrameItem({ rec, ver, title, active, style, partition, onChange }: {
       />
     );
   }
+  // 스크립트가 location 으로 다른 페이지로 가려 하면 shim 이 막고 'navigate' 로 알린다 (Stage 가 그 페이지를 연다).
+  // Navigation API 가 없는 브라우저(같은 출처로 띄운 문서) — 넘어간 뒤 주소를 보고 같은 이름의 패키지 페이지를 연다
   return (
     <iframe
       ref={el as never}
+      sandbox={sandboxed ? SCREEN_SANDBOX : undefined}
+      allow={SCREEN_ALLOW}
       onLoad={() => {
-        // 스크립트가 location 으로 다른 페이지로 갔다 — srcdoc 밖이면 같은 이름의 패키지 페이지를 연다
         try {
           const href = (el.current as HTMLIFrameElement | null)?.contentWindow?.location.href ?? '';
-          if (!href || href.startsWith('about:')) return;
+          if (!href || href.startsWith('about:') || href.startsWith('terr-screen:')) return;
           const rel = decodeURIComponent(new URL(href).pathname.split('/').pop() ?? '');
           if (rel && ver.files[rel] && rec.page !== rel) {
             rec.page = rel;
             onChange();
           }
         } catch {
-          /* 다른 출처 — 어쩔 수 없다 */
+          /* 다른 출처 — shim 이 Navigation API 로 막는다 */
         }
       }}
       class={`stage-iframe ${cls}`}

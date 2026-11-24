@@ -878,7 +878,7 @@ export const appSpecs: Spec[] = [
   {
     name: 'app-tabs-alive',
     kind: 'app',
-    files: [/^packages\/manna\/src\/stage\/(Stage|bridge|loader)\.tsx?$/, /^packages\/manna\/src\/agent\//, /^packages\/manna\/src\/stage\/Links\.tsx$/],
+    files: [/^packages\/manna\/src\/stage\/(Stage|bridge|loader|boot|shim)\.(tsx?|js)$/, /^packages\/manna\/src\/agent\//, /^packages\/manna\/src\/stage\/Links\.tsx$/, /^apps\/bethlehem\/main\/index\.ts$/],
     async run() {
       const { app, page, src } = await appWithScreen();
       try {
@@ -887,6 +887,14 @@ export const appSpecs: Spec[] = [
         await page.keyboard.press('Control+Enter');
         await page.keyboard.press('Escape');
         const f1 = await screenFrame(page);
+        // 화면은 테라리움 창과 다른 프로세스 (ARCHITECTURE D-66) — 화면 스크립트가 무거워도 UI 가 밀리지 않는다
+        const procs = await app.evaluate(({ BrowserWindow }) => {
+          const mf = BrowserWindow.getAllWindows()[0].webContents.mainFrame;
+          const sc = mf.framesInSubtree.find((x) => x.origin.startsWith('terr-screen://'));
+          return { ui: mf.osProcessId, screen: sc?.osProcessId ?? null, origin: sc?.origin ?? '' };
+        });
+        check('화면은 다른 프로세스 (terr-screen://)', procs.screen != null && procs.screen !== procs.ui, JSON.stringify(procs));
+        check('화면 안 localStorage 가 된다', (await f1.evaluate(() => { localStorage.setItem('terr-smoke', '1'); return localStorage.getItem('terr-smoke'); })) === '1');
         // 화면 안에서 상태를 바꿔 둔다 — 다시 불러오면 사라진다
         await f1.evaluate(() => {
           (window as unknown as { __keep: number }).__keep = 42;
