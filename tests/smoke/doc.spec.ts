@@ -431,7 +431,13 @@ export const docSpecs: Spec[] = [
     kind: 'doc',
     files: [new RegExp(`^${M}stage/(Stage|StageHeader|ScreenTabs)\\.tsx$`), new RegExp(`^${M}ui/Toolbar\\.tsx$`), ...shared],
     async run() {
-      const { page } = await openDoc();
+      // 화면 두 개 — 탭을 오가도 배율이 그대로인지
+      const { doc: nd, blobs } = parseManna(readFileSync(DOC, 'utf8'));
+      nd.screens.push({ ...JSON.parse(JSON.stringify(nd.screens[0])), id: 'SCR-002', title: '두 번째 화면', annotations: [] });
+      nd.meta.tabs = { open: ['SCR-001', 'SCR-002'], hidden: [] };
+      const file = join(OUT, 'smoke-view.terr.html');
+      writeFileSync(file, serializeManna(nd, blobs, { js: readFileSync('out/manna/manna-runtime.js', 'utf8'), css: readFileSync('out/manna/manna-runtime.css', 'utf8') }));
+      const { page } = await openDoc(file);
       check('탭 줄 · 화면 목록', (await page.$$('.tabs .tab')).length >= 1 && (await menuVisible(page, '화면 목록')));
       check('마커 색 메뉴가 잘리지 않는다', await menuVisible(page, '마커 색'));
       const fw = async () => (await (await page.$('.stage-frame'))!.boundingBox())!.width;
@@ -441,6 +447,19 @@ export const docSpecs: Spec[] = [
       check('확대하면 커지고 스크롤', (await fw()) > w0 * 1.1 && !!(await page.$('.stage.stage-scroll')));
       await page.click('.zoom-val');
       check('배율 칸 → 맞춤', Math.abs((await fw()) - w0) < 2);
+      // 100% 로 고정하면 탭을 오가도 · 다시 열어도 그대로
+      await page.click('.zoom-val');
+      const fixed = async () => !(await page.$('.zoom-val.is-fit')) && ((await page.textContent('.zoom-val')) ?? '').includes('100');
+      await page.click('.tab[data-id="SCR-002"] .tab-main');
+      await page.waitForSelector('.tab.is-on[data-id="SCR-002"]');
+      const other = await fixed();
+      await page.click('.tab[data-id="SCR-001"] .tab-main');
+      await page.waitForSelector('.tab.is-on[data-id="SCR-001"]');
+      check('100% 고정 — 다른 탭에 갔다 와도 그대로', other && (await fixed()), String(await page.textContent('.zoom-val')));
+      await page.reload();
+      await page.waitForSelector('.zoom-val');
+      check('100% 고정 — 다시 열어도 그대로', await fixed(), String(await page.textContent('.zoom-val')));
+      await page.click('.zoom-val');
       await page.click('button[aria-label="꽉 채움"]');
       await page.waitForTimeout(300);
       const s = (await (await page.$('.stage'))!.boundingBox())!;

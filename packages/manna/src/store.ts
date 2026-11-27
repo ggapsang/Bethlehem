@@ -29,7 +29,7 @@ export interface Miss {
 
 /* notes 는 키를 바꿨다 — 개요는 이제 기본으로 접혀 있다 (전에 펼쳐 둔 기록을 따르지 않는다) */
 const LS = {
-  theme: 'manna.theme', user: 'manna.user', panelW: 'manna.panelW', panel: 'manna.panel', panelMode: 'terr.panelMode', notes: 'terr.notesOpen', comments: 'terr.commentsOpen', titleW: 'terr.titleW', notesRatio: 'terr.notesRatio', fit: 'terr.fit', labels: 'terr.markerLabels', fullPin: 'terr.fullPanelPin', showDone: 'terr.showDone', groupView: 'terr.groupView', boxes: 'terr.showBoxes', links: 'terr.showLinks',
+  theme: 'manna.theme', user: 'manna.user', panelW: 'manna.panelW', panel: 'manna.panel', panelMode: 'terr.panelMode', notes: 'terr.notesOpen', comments: 'terr.commentsOpen', titleW: 'terr.titleW', notesRatio: 'terr.notesRatio', fit: 'terr.fit', labels: 'terr.markerLabels', fullPin: 'terr.fullPanelPin', showDone: 'terr.showDone', groupView: 'terr.groupView', boxes: 'terr.showBoxes', links: 'terr.showLinks', zoom: 'terr.zoom',
   tabs: (docId: string) => `terr.tabs.${docId}`,
 };
 
@@ -105,8 +105,10 @@ export const notesOpen = signal(lsGet(LS.notes) === '1');
 export const titleWidth = signal(Math.min(720, Math.max(120, Number(lsGet(LS.titleW)) || 240)));
 /** 열린 화면 탭 — 브라우저 탭처럼 여러 화면을 띄워 두고 오간다 */
 export const openTabs = signal<string[]>([]);
-/** 화면 배율 — null 이면 남는 자리에 맞춘다 */
-export const zoom = signal<number | null>(null);
+/** 화면 배율 — null 이면 남는 자리에 맞춘다. 고른 배율은 탭을 바꾸거나 다른 문서를 열어도 그대로(이 브라우저에 기억) */
+const savedZoom = Number(lsGet(LS.zoom));
+export const zoom = signal<number | null>(savedZoom > 0 ? savedZoom : null);
+zoom.subscribe((z) => lsSet(LS.zoom, z == null ? '' : String(z)));
 /** 지금 실제 배율 — 맞춤일 때도 (메뉴의 확대·축소가 여기서 한 단계씩) */
 export const stageScale = signal(1);
 /** Comment 목록 펼침 — 개요처럼 접을 수 있다 (기본 펼침) */
@@ -334,7 +336,6 @@ export function loadDocument(d: MannaDoc, b: BlobStore, name: string | null = nu
   if (tabPolicy.author && !layout && d.screens.length) queueMicrotask(() => doc.peek() === d && saveTabs(true));
   screenId.value = first?.id ?? null;
   versionNo.value = first ? latest(first).v : null;
-  zoom.value = null;
   selected.value = null;
   draft.value = null;
   misses.value = [];
@@ -411,7 +412,6 @@ export function selectScreen(id: string, v?: number): void {
   if (!s) return;
   const remembered = lastVer.get(id);
   const ver = v ?? (remembered != null && s.versions.some((x) => x.v === remembered) ? remembered : latest(s).v);
-  if (screenId.peek() !== id) zoom.value = null;
   if (!openTabs.peek().includes(id)) {
     // 지금 탭 바로 뒤에 연다 (브라우저처럼)
     const tabs = [...openTabs.peek()];
