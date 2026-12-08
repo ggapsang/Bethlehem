@@ -17,7 +17,7 @@ import type { EncodedBlob, MannaDoc } from '@core';
 import { packFolder, scanFolder, sourceChanges, type Fetcher, type PackOptions } from '@core/node/pack';
 import { IMAGE_EXT, packImage } from './image';
 import { buildMenu } from './menu';
-import { hideOnMinimize, setupTray, showWindow } from './tray';
+import { closeHides, hideOnClose, setupTray, showWindow } from './tray';
 import { killTerminal, setupTerminal } from './terminal';
 import { SITE_PARTITION, snapshotSite, watchSite } from './site';
 import {
@@ -87,8 +87,8 @@ interface Settings {
   recentWorkspaces: Recent[];
   /** URL 로 연 문서 — 작업 폴더는 프로그램 안(userData/sites/)에 둔다 */
   recentUrls?: { url: string; dir: string; at: string }[];
-  /** 최소화하면 작업 표시줄 대신 알림 영역(트레이)으로 — 없으면 켜짐 */
-  minimizeToTray?: boolean;
+  /** 프로젝트 창의 × 를 누르면 끝내지 않고 알림 영역(트레이)으로 — 없으면 켜짐 */
+  closeToTray?: boolean;
 }
 const SETTINGS = () => join(app.getPath('userData'), 'settings.json');
 let settings: Settings = { recentFiles: [], recentFolders: [], recentWorkspaces: [] };
@@ -319,7 +319,6 @@ ipcMain.handle('open-screen-window', (e, o: { screen: string; detach: boolean; c
   w.setMenu(null);
   w.once('ready-to-show', () => w.show());
   guardWindow(w);
-  hideOnMinimize(w);
   owner.screens.add(w);
   const wid = w.webContents.id;
   mirrorOwner.set(wid, owner);
@@ -363,7 +362,7 @@ function createWindow(open?: OpenTarget): Project {
   lastProject = p;
   w.once('ready-to-show', () => w.show());
   guardWindow(w);
-  hideOnMinimize(w);
+  hideOnClose(w, () => [...p.screens]);
   w.on('focus', () => (lastProject = p));
   // 프로젝트 창을 닫으면 거기서 띄운 창(빼낸 탭 · 복제 보기), 감시, 터미널도 함께
   w.on('closed', () => {
@@ -377,7 +376,8 @@ function createWindow(open?: OpenTarget): Project {
   });
   // 자동 저장이 남아 있으면 마저 저장하고 닫는다
   w.on('close', (e) => {
-    if (!p.dirty || p.closing) return;
+    // × 가 트레이로 숨기면 닫히지 않는다 — 자동 저장도 그대로 돈다
+    if (closeHides() || !p.dirty || p.closing) return;
     e.preventDefault();
     send(p, 'request-save');
     setTimeout(() => {
@@ -751,9 +751,9 @@ app.whenReady().then(async () => {
   setupTray(ICON, {
     projects: () => [...projects.values()].map((p) => p.win),
     newWindow: () => createWindow(),
-    enabled: () => settings.minimizeToTray !== false,
+    enabled: () => settings.closeToTray !== false,
     setEnabled: (on) => {
-      settings.minimizeToTray = on;
+      settings.closeToTray = on;
       saveSettings().catch(() => {});
     },
   });

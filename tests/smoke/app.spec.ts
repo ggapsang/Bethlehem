@@ -348,43 +348,43 @@ export const appSpecs: Spec[] = [
         const pop = await until(() => app.evaluate(() => (globalThis as { __pop?: { x: number; y: number } | null }).__pop), 3000);
         check('메뉴 단추 — 창 메뉴가 단추 아래에 펼쳐진다', !!pop && pop.y >= 30 && pop.y <= 44, JSON.stringify(pop));
         await page.waitForTimeout(300);
-        // 최소화하면 작업 표시줄 대신 알림 영역(트레이)으로 — 아이콘을 누르면 다시 뜬다
+        // × 를 누르면 끝내지 않고 알림 영역(트레이)으로 — 아이콘을 누르면 다시 뜬다. 최소화는 보통 최소화 (카카오톡처럼)
         type T = { tray: { isDestroyed(): boolean }; reveal(): void; menu(): { items: { label: string; click(): void }[] } };
         const tray = (fn: string) => app.evaluate((_e, f) => {
           const t = (globalThis as unknown as { __terrTray: T }).__terrTray;
           if (f === 'labels') return t.menu().items.map((i) => i.label).join('|');
-          if (f === 'toggle') return t.menu().items.find((i) => i.label === '최소화하면 트레이로')!.click();
+          if (f === 'toggle') return t.menu().items.find((i) => i.label === '× 누르면 트레이로')!.click();
           if (f === 'reveal') return t.reveal();
           return !!t.tray && !t.tray.isDestroyed();
         }, fn);
         // 숨김은 hide 이벤트 수로 본다 — Windows 에서는 그냥 최소화한 창도 isVisible() 이 false 다
-        const win = (f: 'min' | 'state') => app.evaluate(({ BrowserWindow }, f) => {
-          const w = BrowserWindow.getAllWindows()[0];
+        const win = (f: 'min' | 'close' | 'restore' | 'state') => app.evaluate(({ BrowserWindow }, f) => {
+          const w = BrowserWindow.getAllWindows().find((x) => !x.isDestroyed() && x.getTitle() !== 'plain')!;
           const g = globalThis as unknown as { __hides?: number };
-          if (f === 'min') {
-            if (g.__hides === undefined) {
-              g.__hides = 0;
-              w.on('hide', () => (g.__hides! += 1));
-            }
-            return w.minimize();
+          if (g.__hides === undefined) {
+            g.__hides = 0;
+            w.on('hide', () => (g.__hides! += 1));
           }
-          return `숨김 ${g.__hides ?? 0}/${w.isMinimized() ? 'min' : w.isVisible() ? 'shown' : 'hidden'}`;
+          if (f === 'min') return w.minimize();
+          if (f === 'close') return w.close();
+          if (f === 'restore') return w.restore();
+          return `숨김 ${g.__hides}/${w.isDestroyed() ? 'closed' : w.isMinimized() ? 'min' : w.isVisible() ? 'shown' : 'hidden'}`;
         }, f);
         check('알림 영역 아이콘', (await tray('alive')) === true);
         const labels = String(await tray('labels'));
-        check('트레이 메뉴 — 창 목록 · 새 창 · 설정 · 종료', labels.startsWith(title) && ['새 창', '최소화하면 트레이로', '종료'].every((l) => labels.includes(l)), labels);
-        await win('min');
-        check('최소화하면 창이 숨는다(작업 표시줄에서 빠짐)', !!(await until(async () => (await win('state')) === '숨김 1/min', 3000)), String(await win('state')));
-        await tray('reveal');
-        check('아이콘을 누르면 다시 뜬다', !!(await until(async () => (await win('state')) === '숨김 1/shown', 3000)), String(await win('state')));
-        await tray('toggle');
+        check('트레이 메뉴 — 창 목록 · 새 창 · 설정 · 종료', labels.startsWith(title) && ['새 창', '× 누르면 트레이로', '종료'].every((l) => labels.includes(l)), labels);
         await win('min');
         await until(async () => String(await win('state')).endsWith('/min'), 3000);
         await new Promise((r) => setTimeout(r, 300));
-        check('설정을 끄면 보통 최소화(숨기지 않음)', (await win('state')) === '숨김 1/min', String(await win('state')));
-        await tray('toggle');
+        check('최소화는 보통 최소화 — 숨기지 않는다', (await win('state')) === '숨김 0/min', String(await win('state')));
+        await win('restore');
+        await until(async () => String(await win('state')).endsWith('/shown'), 3000);
+        await win('close');
+        check('× 를 누르면 닫지 않고 숨는다', !!(await until(async () => (await win('state')) === '숨김 1/hidden', 3000)), String(await win('state')));
         await tray('reveal');
-        check('숨긴 창이 없으면 아이콘이 창을 앞으로', !!(await until(async () => (await win('state')) === '숨김 1/shown', 3000)), String(await win('state')));
+        check('아이콘을 누르면 다시 뜬다 (문서 그대로)', !!(await until(async () => (await win('state')) === '숨김 1/shown', 3000)) && !!(await page.$('.toolbar')), String(await win('state')));
+        await tray('reveal');
+        check('숨긴 창이 없으면 아이콘이 창을 앞으로', (await win('state')) === '숨김 1/shown', String(await win('state')));
         // F1 — 메뉴 줄이 없어도 메뉴의 단축키는 창이 받는다 (before-input-event)
         await (await app.browserWindow(page)).evaluate((w) => {
           w.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'F1' });
