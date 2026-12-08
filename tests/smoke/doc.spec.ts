@@ -459,6 +459,18 @@ export const docSpecs: Spec[] = [
       await page.reload();
       await page.waitForSelector('.zoom-val');
       check('100% 고정 — 다시 열어도 그대로', await fixed(), String(await page.textContent('.zoom-val')));
+      // 여백을 두 번 누르거나 Ctrl+A 로 화면이 선택돼도 화면 위에 선택 색이 덮이지 않는다 (흐려 보이던 것)
+      const tint = async () => {
+        const b = await page.$eval('.stage-frame', (e) => { const r = e.getBoundingClientRect(); return { x: r.left + 40, y: r.top + 40 }; });
+        const png = (await page.screenshot({ clip: { x: b.x, y: b.y, width: 1, height: 1 } })).toString('base64');
+        return page.evaluate(async (u) => { const i = new Image(); i.src = u; await i.decode(); const c = document.createElement('canvas'); c.width = c.height = 1; const g = c.getContext('2d')!; g.drawImage(i, 0, 0); return Array.from(g.getImageData(0, 0, 1, 1).data.slice(0, 3)); }, 'data:image/png;base64,' + png);
+      };
+      const before = await tint();
+      await page.evaluate(() => document.execCommand('selectAll'));
+      await page.waitForTimeout(200);
+      const after = await tint();
+      await page.evaluate(() => getSelection()?.removeAllRanges());
+      check('Ctrl+A 해도 화면에 선택 색이 덮이지 않는다', before.every((v, i) => Math.abs(v - after[i]) < 12), `${before} → ${after}`);
       await page.click('.zoom-val');
       await page.click('button[aria-label="꽉 채움"]');
       await page.waitForTimeout(300);

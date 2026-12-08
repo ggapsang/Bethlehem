@@ -220,6 +220,10 @@ textarea.input { resize: vertical; line-height: var(--lh-sm); }
 /* 탭 · 화면 막대 · 스테이지가 위에서 아래로 (브라우저처럼) */
 .stage-col { position: absolute; inset: 0; display: flex; flex-direction: column; min-width: 0; }
 .stage { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--bg-stage); }
+/* 스테이지는 글자를 고르는 곳이 아니다 — 여백을 두 번 누르거나 끌거나 Ctrl+A 로 화면(iframe · webview)이 선택되면
+   Chromium 이 화면 전체에 선택 색을 덮는다 (창이 앞이면 파랗게, 뒤면 회색으로 흐려 보인다). 화면 안 글자 선택은 그 문서의 것이라 그대로 */
+.stage { user-select: none; -webkit-user-select: none; }
+.stage :is(input, textarea, [contenteditable]) { user-select: text; -webkit-user-select: text; }
 .stage-scroll { overflow: auto; }
 .stage-spacer { position: absolute; width: 1px; height: 1px; pointer-events: none; }
 .stage-empty { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: var(--unit-8); }
