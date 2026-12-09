@@ -9,6 +9,7 @@
  * 그리는 것은 모두 닫힌 shadow root 안 — 사이트 CSS 와 섞이지 않는다.
  */
 import { fingerprint, resolve, stillMatches, styleProps, trailOf, type Region } from '@core';
+import { imageField, imagesView } from './attach';
 import css from './content.css?inline';
 import { pageKey, type Draft, type ExtComment, type ToContent, type ToWorker } from './shared';
 
@@ -237,8 +238,9 @@ async function compose(target: Element, region?: Region): Promise<void> {
   const row = el('div', 'row');
   const ok = el('button', 'btn primary', '추가');
   const no = el('button', 'btn', '취소');
-  row.append(el('span', 'grow'), no, ok);
-  body.append(title, text, row);
+  const imgs = imageField({ root, dropTarget: p });
+  row.append(imgs.button, el('span', 'grow'), no, ok);
+  body.append(title, text, imgs.strip, row);
   p.append(body);
   placePop(p, r);
   pop = p;
@@ -246,7 +248,7 @@ async function compose(target: Element, region?: Region): Promise<void> {
 
   no.onclick = () => closePop();
   submit = async () => {
-    if (!title.value.trim() && !text.value.trim()) return text.focus();
+    if (!title.value.trim() && !text.value.trim() && !imgs.refs.length) return text.focus();
     const url = location.href;
     const draft: Draft = {
       url,
@@ -255,6 +257,7 @@ async function compose(target: Element, region?: Region): Promise<void> {
       anchor: { fp: fingerprint(target), ...(region ? { region } : {}), trail: trailOf(document), props: styleProps(target), page: url, html: snippetOf(target) },
       ...(shot ? { shot: { ...shot, box } } : {}),
       ...(title.value.trim() ? { title: title.value.trim() } : {}),
+      ...(imgs.refs.length ? { images: imgs.refs } : {}),
       body: text.value.trim(),
     };
     const c = await send<ExtComment>({ t: 'save', draft });
@@ -283,6 +286,7 @@ async function view(c: ExtComment, n: number): Promise<void> {
   if (c.title) body.append(el('h3', 'v-title', c.title));
   body.append(el('div', 'v-meta', [c.author, when(c.createdAt)].filter(Boolean).join(' · ')));
   if (c.body) body.append(el('div', 'v-body', c.body));
+  if (c.images?.length) body.append(imagesView(c.images, root));
   p.append(head, body);
   placePop(p, r);
   pop = p;
@@ -299,14 +303,15 @@ async function view(c: ExtComment, n: number): Promise<void> {
     const row = el('div', 'row');
     const ok = el('button', 'btn primary', '저장');
     const no = el('button', 'btn', '취소');
-    row.append(el('span', 'grow'), no, ok);
-    body.replaceChildren(title, text, row);
+    const imgs = imageField({ root, dropTarget: p, initial: c.images });
+    row.append(imgs.button, el('span', 'grow'), no, ok);
+    body.replaceChildren(title, text, imgs.strip, row);
     edit.remove();
     text.focus();
     no.onclick = () => select(c.id);
     submit = async () => {
-      if (!title.value.trim() && !text.value.trim()) return text.focus();
-      await send({ t: 'update', id: c.id, title: title.value, body: text.value });
+      if (!title.value.trim() && !text.value.trim() && !imgs.refs.length) return text.focus();
+      await send({ t: 'update', id: c.id, title: title.value, body: text.value, images: imgs.refs });
       await load();
       select(c.id);
     };
@@ -498,7 +503,7 @@ addEventListener('resize', schedule);
 /** 열린 창의 칸 순서와 단추 자리 — 닫힌 shadow root 라 밖(스모크)에서는 이것으로 본다 */
 function popState(): { fields: string[]; buttons: { text: string; x: number; y: number }[] } {
   if (!pop) return { fields: [], buttons: [] };
-  const fields = Array.from(pop.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea'), (e) =>
+  const fields = Array.from(pop.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input:not([type=file]), textarea'), (e) =>
     e.classList.contains('title-in') ? 'title' : e.tagName === 'TEXTAREA' ? 'body' : 'field');
   const buttons = Array.from(pop.querySelectorAll('button'), (e) => {
     const r = e.getBoundingClientRect();

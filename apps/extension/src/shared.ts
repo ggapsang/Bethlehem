@@ -1,6 +1,6 @@
 /* 테라리움 크롬 확장 — 여러 부분(service worker · content script · 사이드 패널 · offscreen)이 같이 쓰는 것
  * 데이터는 테라리움 문서와 같은 모양이다(Annotation · Shot · Clip) — 내보내기가 serializeManna 한 번이 되게 (docs/EXTENSION_PLAN.md §5.2) */
-import type { Annotation, Clip, Fingerprint, Region, Shot } from '@core';
+import type { Annotation, Clip, Fingerprint, ImageRef, Region, Shot } from '@core';
 
 /** 확장에 저장하는 Comment — 문서의 Annotation 에 어느 페이지인지를 더한 것.
  *  group(Annotation 의 것) = 이 링크 안의 그룹 id — 없으면 그룹 밖. 내보내면 그대로 문서의 Comment 그룹이 된다 */
@@ -59,6 +59,8 @@ export interface Draft {
   anchor?: { fp: Fingerprint; region?: Region; trail: string[]; props?: Record<string, string>; page: string; html?: string };
   shot?: Shot;
   clips?: Clip[];
+  /** 붙인 그림 — 문서의 Annotation.images 와 같다 */
+  images?: ImageRef[];
   title?: string;
   body: string;
   /** 넣을 그룹 (이 링크의 것) */
@@ -100,10 +102,11 @@ export async function sha256(bytes: ArrayBuffer | Uint8Array): Promise<string> {
 export type ToWorker =
   | { t: 'capture' }
   | { t: 'save'; draft: Draft }
-  | { t: 'screen'; tabId: number; title?: string; body: string; group?: string }
+  | { t: 'screen'; tabId: number; title?: string; body: string; group?: string; images?: ImageRef[] }
   | { t: 'list'; page: string }
   | { t: 'remove'; id: string }
-  | { t: 'update'; id: string; title?: string; body?: string }
+  | { t: 'update'; id: string; title?: string; body?: string; images?: ImageRef[] }
+  | { t: 'storeImage'; data: string; name?: string; w: number; h: number }
   | { t: 'move'; id: string; group: string | null }
   | { t: 'blob'; sha: string }
   | { t: 'count'; n: number }

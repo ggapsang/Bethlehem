@@ -31,10 +31,10 @@ console.log('내보내기 → 테라리움 문서');
 const now = new Date().toISOString();
 const ext: ExtComment = {
   id: 'c1', version: 1, title: '그림', body: '본문', images: [png, svg], author: '나', createdAt: now, updatedAt: now, replies: [], history: [],
-  page: 'https://ex.com/a', url: 'https://ex.com/a?x=1', project: 'p1',
+  page: 'https://ex.com/a', url: 'https://ex.com/a?x=1',
 };
 // export.ts 의 toAnnotation 과 같다 — 확장에만 있는 것을 걷는다
-const { page: _p, url: _u, pageTitle: _t, project: _j, manual: _m, ...rest } = ext;
+const { page: _p, url: _u, pageTitle: _t, ...rest } = ext;
 const ann: Annotation = { ...rest, version: 1 };
 const doc = newDoc('확장');
 doc.screens.push({

@@ -1,5 +1,5 @@
 /* 크롬 확장 스모크 — 확장을 올린 크롬으로 테스트 사이트에서 (docs/EXTENSION_PLAN.md 0단계) */
-import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { extname, join, normalize, resolve } from 'node:path';
 import { parseManna } from '../../packages/core/src';
@@ -20,16 +20,37 @@ function serve(dir: string): Promise<{ url: string; server: Server }> {
   });
   return new Promise((ok) => server.listen(0, '127.0.0.1', () => ok({ url: `http://127.0.0.1:${(server.address() as { port: number }).port}/`, server })));
 }
-const files = [/^apps\/extension\//, /^scripts\/build-extension\.ts$/, /^packages\/core\/src\/fingerprint\.ts$/, /^packages\/manna\/src\/stage\/record\.ts$/, /^tests\/smoke\/ext\.spec\.ts$/];
+const files = [/^packages\/core\/src\/types\.ts$/,/^apps\/extension\//, /^scripts\/build-extension\.ts$/, /^packages\/core\/src\/fingerprint\.ts$/, /^packages\/manna\/src\/stage\/record\.ts$/, /^tests\/smoke\/ext\.spec\.ts$/];
 
 type State = { page: string; comments: number; markers: number; picker: boolean; rec: boolean; pop: boolean; fields: string[]; buttons: { text: string; x: number; y: number }[] };
-type Saved = { id: string; title?: string; body: string; author: string; group?: string; history: unknown[]; anchor?: { fp: { tag: string }; region?: unknown }; shot?: { sha: string; w: number; h: number; box?: { x: number; y: number; w: number; h: number } }; clips?: { sha: string; ms: number; w: number; h: number }[] };
+type Saved = { id: string; title?: string; body: string; author: string; group?: string; history: unknown[]; anchor?: { fp: { tag: string }; region?: unknown }; shot?: { sha: string; w: number; h: number; box?: { x: number; y: number; w: number; h: number } }; clips?: { sha: string; ms: number; w: number; h: number }[]; images?: { sha: string; type: string; w: number; h: number; name?: string }[] };
 
 /** 서비스 워커에서 — 아이콘 · 단축키를 누를 수 없으므로 같은 함수를 직접 부른다 */
 const sw = <T>(e: ExtCtx, fn: string, ...a: unknown[]): Promise<T> =>
   e.sw.evaluate(([f, args]) => (self as unknown as { __terr: Record<string, (...x: unknown[]) => unknown> }).__terr[f as string](...(args as unknown[])), [fn, a] as const) as Promise<T>;
 const tabId = (e: ExtCtx, url: string) => e.sw.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url?.startsWith(u))?.id ?? -1, url);
 const state = (e: ExtCtx, id: number) => e.sw.evaluate(([t]) => chrome.tabs.sendMessage(t, { t: 'state' }).catch(() => null), [id] as const) as Promise<State | null>;
+
+const PNG = resolve('tests/smoke/fixtures/spa/assets/icon.png');
+
+/** 닫힌 shadow root 안의 파일 칸에 파일을 넣는다 — Playwright 는 닫힌 shadow 를 못 보므로 CDP 로 */
+async function setShadowFile(e: ExtCtx, page: Page, path: string): Promise<boolean> {
+  const cdp = await e.ctx.newCDPSession(page);
+  const { root } = (await cdp.send('DOM.getDocument', { depth: -1, pierce: true })) as { root: Node };
+  type Node = { nodeName: string; backendNodeId: number; attributes?: string[]; children?: Node[]; shadowRoots?: Node[] };
+  let hit: Node | null = null;
+  const walk = (n: Node, inShadow: boolean) => {
+    const a = n.attributes ?? [];
+    if (inShadow && n.nodeName === 'INPUT' && a[a.indexOf('type') + 1] === 'file') hit = n;
+    for (const c of n.children ?? []) walk(c, inShadow);
+    for (const c of n.shadowRoots ?? []) walk(c, true);
+  };
+  walk(root, false);
+  if (!hit) return false;
+  await cdp.send('DOM.setFileInputFiles', { files: [path], backendNodeId: (hit as Node).backendNodeId });
+  await cdp.detach();
+  return true;
+}
 
 /** 고르기 좋은 요소 — 글이 있고 작은 것, 화면 위쪽 */
 async function target(page: Page): Promise<{ x: number; y: number; html: string } | null> {
@@ -272,10 +293,43 @@ export const extSpecs: Spec[] = [
       await panel.click('#c-add');
       await panel.fill('#c-title', '화면 전체');
       await panel.fill('#c-body', '전체 배치 지적');
+      // 이미지 — ＋ Comment 창의 '이미지' 로 파일을 붙인다
+      await panel.setInputFiles('#c-form input[type=file]', PNG);
+      check('＋ Comment — 붙인 이미지가 썸네일로', !!(await until(() => panel.$('#c-form .terr-att-thumb img'), 5000)));
       await panel.press('#c-body', 'Control+Enter');
       const whole = await until(async () => (await sw<Saved[]>(e, 'list', rootPage)).find((c) => c.title === '화면 전체'), 5000);
       check('＋ Comment — 대상 없이 저장 · 화면을 찍어 둔다(박스 없음)', !!whole && !whole.anchor && !!whole.shot?.sha && whole.shot.w > 100 && !whole.shot.box && whole.author === '', JSON.stringify(whole?.shot));
       check('＋ Comment — 카드에 화면 전체 표시', !!(await until(() => panel.$(`.card[data-id="${whole?.id}"] .tag:has-text("화면 전체")`), 3000)));
+      check('＋ Comment — 이미지가 저장된다', whole?.images?.length === 1 && whole.images[0].type === 'image/png' && whole.images[0].w > 0, JSON.stringify(whole?.images));
+      const wcard = `.card[data-id="${whole?.id}"]`;
+      check('패널 카드에 이미지가 보인다', !!(await until(() => panel.$eval(`${wcard} .terr-att-view img`, (i) => (i as HTMLImageElement).naturalWidth > 0).catch(() => false), 5000)));
+
+      // 페이지 창에서 편집 — 이미지를 하나 더 (content script → service worker 로 저장)
+      if (whole) {
+        await page.bringToFront();
+        await e.sw.evaluate(([tid, cid]) => chrome.tabs.sendMessage(tid, { t: 'select', id: cid }), [id, whole.id] as const);
+        const eb = await until(async () => (await state(e, id))?.buttons.find((b) => b.text === '편집'), 3000);
+        if (eb) await page.mouse.click(eb.x, eb.y);
+        await until(async () => (await state(e, id))?.buttons.some((b) => b.text === '이미지'), 3000);
+        const SVG = join(tempDir('extimg'), 'dot.svg');
+        writeFileSync(SVG, '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#3F7D2B"/></svg>');
+        check('페이지 편집 창 — 파일 칸이 있다', await setShadowFile(e, page, SVG));
+        // 썸네일이 둘(× 단추 둘)이 되면 저장
+        await until(async () => ((await state(e, id))?.buttons.filter((b) => b.text === '×').length ?? 0) >= 3, 5000);
+        const sv = (await state(e, id))?.buttons.find((b) => b.text === '저장');
+        if (sv) await page.mouse.click(sv.x, sv.y);
+        const w2 = await until(async () => (await sw<Saved[]>(e, 'list', rootPage)).find((c) => c.id === whole.id && c.images?.length === 2), 5000);
+        check('페이지에서 이미지 추가 — 둘이 되고 기록이 남는다', !!w2 && w2.images![1].type === 'image/svg+xml' && w2.history.length === 1, JSON.stringify(w2?.images?.map((x) => x.type)));
+        await page.keyboard.press('Escape');
+
+        // 패널에서 편집 — 첫 이미지를 × 로 뺀다
+        await panel.click(`${wcard} button:has-text("편집")`);
+        await panel.click(`${wcard} .terr-att-thumb .terr-att-x`);
+        await panel.click(`${wcard} button:has-text("저장")`);
+        const w3 = await until(async () => (await sw<Saved[]>(e, 'list', rootPage)).find((c) => c.id === whole.id && c.images?.length === 1), 5000);
+        check('패널에서 이미지 빼기 — 하나 남는다', !!w3 && w3.images![0].type === 'image/svg+xml' && w3.history.length === 2, JSON.stringify(w3?.images));
+        whole.images = w3?.images;
+      }
       await page.reload({ waitUntil: 'load' });
       const st = await until(async () => {
         const x = await state(e, id);
@@ -331,6 +385,8 @@ export const extSpecs: Spec[] = [
       const dg = doc.meta.groups ?? [];
       check('내보낸 문서 — 그룹 · Comment 의 그룹', dg.length === 2 && anns.find((x) => x.id === a.id)?.group === g2.id && dg.some((g) => g.id === g2.id), JSON.stringify(dg));
       check('내보낸 문서 — 화면 전체 Comment 는 대상 없이', anns.some((x) => x.title === '화면 전체' && !x.anchor));
+      const wi = anns.find((x) => x.title === '화면 전체')?.images ?? [];
+      check('내보낸 문서 — 붙인 이미지와 그 파일이 들어 있다', wi.length === 1 && wi[0].sha === whole?.images?.[0]?.sha && blobs.has(wi[0].sha), JSON.stringify(wi));
       check('내보낸 문서 — 찍은 화면이 들어 있다 · 확장 전용 필드는 빠진다 · 이름 없음', anns.every((x) => x.shot && blobs.has(x.shot.sha)) && anns.every((x) => !('page' in x) && !('url' in x) && x.author === ''), String(blobs.size));
 
       // 이름 넣기 — 다음 버전, 서명이 이름 없는 Comment 의 작성자로

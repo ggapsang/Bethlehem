@@ -3,6 +3,7 @@
  * 사이트 켜기/끄기 · 화면 찍기(captureVisibleTab) · 저장(IndexedDB) · 단축키 · 배지 · 녹화(tabCapture → offscreen) */
 import type { Clip } from '@core';
 import { MAX_W } from '@manna/stage/record';
+import { handleStoreImage, sameImages } from './attach';
 import { initSiteMenu } from './menu';
 import { allComments, commentsOf, deleteComment, getBlob, getComment, getNote, putBlob, putComment } from './db';
 import { originOf, pageKey, settings, sha256, subtree, type Draft, type ExtComment, type Group, type RecState, type ToContent, type ToOffscreen, type ToWorker } from './shared';
@@ -149,6 +150,7 @@ async function save(d: Draft): Promise<ExtComment> {
     body: d.body,
     ...(d.shot ? { shot: d.shot } : {}),
     ...(d.clips?.length ? { clips: d.clips } : {}),
+    ...(d.images?.length ? { images: d.images } : {}),
     author: '',
     createdAt: now,
     updatedAt: now,
@@ -264,8 +266,10 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
       const tab = await chrome.tabs.get(m.tabId);
       if (!tab.url || !/^https?:/.test(tab.url)) return { error: '웹 페이지가 아닙니다' };
       const shot = await capture(tab.windowId).catch(() => null);
-      return save({ url: tab.url, page: pageKey(tab.url), pageTitle: tab.title?.trim().slice(0, 120) || undefined, ...(shot ? { shot } : {}), ...(m.title?.trim() ? { title: m.title.trim() } : {}), body: m.body.trim(), ...(m.group ? { group: m.group } : {}) });
+      return save({ url: tab.url, page: pageKey(tab.url), pageTitle: tab.title?.trim().slice(0, 120) || undefined, ...(shot ? { shot } : {}), ...(m.title?.trim() ? { title: m.title.trim() } : {}), body: m.body.trim(), ...(m.images?.length ? { images: m.images } : {}), ...(m.group ? { group: m.group } : {}) });
     }
+    case 'storeImage':
+      return handleStoreImage(m);
     case 'list':
       return commentsOf(m.page);
     case 'remove': {
@@ -288,6 +292,11 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
         if (f === 'body') next.body = v;
         else if (v) next.title = v;
         else delete next.title;
+      }
+      if (m.images && !sameImages(m.images, c.images)) {
+        next.history.push({ at, by, field: 'images', from: (c.images ?? []).map((i) => i.sha), to: m.images.map((i) => i.sha) });
+        if (m.images.length) next.images = m.images;
+        else delete next.images;
       }
       if (next.history.length === c.history.length) return c;
       next.updatedAt = at;

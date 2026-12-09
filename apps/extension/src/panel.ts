@@ -3,6 +3,7 @@
  *   - 피커 · 녹화 · 내보내기(지금 링크 하나 → 테라리움 파일 하나: 버전 · 이름 넣기)
  *   - 지금 링크(origin + pathname)만 보인다: 메모 · 그룹(그룹 안에 그룹) · Comment 카드(편집 · 옮기기 · 지우기)
  *   - ＋ Comment — 피커 없이 화면 전체에 다는 Comment (보이는 화면을 찍어 둔다) */
+import { imageField, imagesView } from './attach';
 import { commentsOf, getBlob } from './db';
 import { exportLink, lastVersion, nextVersion, recordVersion } from './export';
 import { memosOf, mountMemos } from './memos';
@@ -179,12 +180,13 @@ async function card(c: ExtComment, n: number, groups: Group[]): Promise<HTMLElem
     const acts = el('div', 'acts');
     const ok = el('button', 'btn small primary', '저장');
     const no = el('button', 'btn small', '취소');
-    acts.append(el('span', 'grow'), no, ok);
-    cardEl.append(title, body, acts);
+    const imgs = imageField({ root: document, dropTarget: cardEl, initial: c.images, className: 'small' });
+    acts.append(imgs.button, el('span', 'grow'), no, ok);
+    cardEl.append(title, body, imgs.strip, acts);
     no.onclick = () => ((editing = null), void render());
     const save = async () => {
-      if (!title.value.trim() && !body.value.trim()) return body.focus();
-      await send({ t: 'update', id: c.id, title: title.value, body: body.value });
+      if (!title.value.trim() && !body.value.trim() && !imgs.refs.length) return body.focus();
+      await send({ t: 'update', id: c.id, title: title.value, body: body.value, images: imgs.refs });
       editing = null;
       await render();
     };
@@ -202,6 +204,7 @@ async function card(c: ExtComment, n: number, groups: Group[]): Promise<HTMLElem
   const edited = c.updatedAt !== c.createdAt ? ` · 고침 ${when(c.updatedAt)}` : '';
   cardEl.append(el('div', 'meta', [c.author, when(c.createdAt)].filter(Boolean).join(' · ') + edited));
   if (c.body) cardEl.append(el('div', 'body', c.body));
+  if (c.images?.length) cardEl.append(imagesView(c.images, document));
   if (c.shot) {
     const u = await blobUrl(c.shot.sha);
     if (u) {
@@ -279,20 +282,31 @@ $('g-add').onclick = () => {
 const cForm = $<HTMLFormElement>('c-form');
 const cTitle = $<HTMLInputElement>('c-title');
 const cBody = $<HTMLTextAreaElement>('c-body');
+let cImgs: ReturnType<typeof imageField> | null = null;
 const closeCompose = () => {
   cForm.hidden = true;
   cTitle.value = cBody.value = '';
+  cImgs?.off();
+  cImgs?.button.remove();
+  cImgs?.strip.remove();
+  cImgs = null;
 };
 $('c-add').onclick = () => {
+  if (!cImgs) {
+    cImgs = imageField({ root: document, dropTarget: cForm, className: 'small' });
+    cBody.after(cImgs.strip);
+    cForm.querySelector('.bar')!.prepend(cImgs.button);
+  }
   cForm.hidden = false;
   cTitle.focus();
 };
 $('c-cancel').onclick = closeCompose;
 cForm.onsubmit = async (e) => {
   e.preventDefault();
-  if (!cTitle.value.trim() && !cBody.value.trim()) return cBody.focus();
+  const images = cImgs?.refs ?? [];
+  if (!cTitle.value.trim() && !cBody.value.trim() && !images.length) return cBody.focus();
   if (tab?.id == null) return;
-  const r = await send<ExtComment | { error: string } | null>({ t: 'screen', tabId: tab.id, title: cTitle.value, body: cBody.value });
+  const r = await send<ExtComment | { error: string } | null>({ t: 'screen', tabId: tab.id, title: cTitle.value, body: cBody.value, ...(images.length ? { images } : {}) });
   if (r && 'error' in r) return say(`추가하지 못했습니다 — ${r.error}`, true);
   closeCompose();
 };
