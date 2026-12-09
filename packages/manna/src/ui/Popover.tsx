@@ -13,6 +13,7 @@ import { CommentLinks } from '../stage/Links';
 import { copyCommentLink } from '../links';
 import { exportComments } from '../export-comments';
 import { MarkdownEditor } from './editor/MarkdownEditor';
+import { AnnImages } from './AnnImages';
 import { PeopleList, Who } from './Who';
 import { ago } from './labels';
 
@@ -391,6 +392,7 @@ export function Detail({ a, host }: { a: Annotation; host: Host }) {
         label={`${a.id} Comment 본문`}
         class="body-editor"
       />
+      <AnnImages images={a.images} />
       {(a.clips ?? []).map((c) => <ClipView key={c.id} clip={c} canRemove={c.author === me || host.author} onRemove={() => removeClip(a, c.id)} />)}
       <CommentLinks screenId={scr.id} ann={a.id} />
       {user.value && <RecordButton label="화면 녹화 추가 — 조작 포함" />}

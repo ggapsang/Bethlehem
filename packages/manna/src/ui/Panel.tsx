@@ -1,7 +1,7 @@
 /* 오른쪽 패널 — 위에 화면 개요(마크다운), 아래에 Comment 목록. 한 스크롤로 이어진다 */
 import { Fragment } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { CheckSquare, Camera, ChevronDown, ChevronRight, Copy, EyeOff, FileOutput, Film, FolderPlus, GripVertical, Layers, ListOrdered, MessageSquare, Plus, X } from 'lucide-preact';
+import { CheckSquare, Camera, ChevronDown, ChevronRight, Copy, EyeOff, FileOutput, Film, FolderPlus, GripVertical, Image as ImageIcon, Layers, ListOrdered, MessageSquare, Plus, X } from 'lucide-preact';
 import { ExportCommentsDialog, exportAsk } from './ExportComments';
 import type { Annotation, Screen } from '@core';
 import { displayNo } from '@core';
@@ -555,6 +555,7 @@ function Card({ a, scr, onGrip, dragging, group }: { a: Annotation; scr: Screen;
             </span>
           </span>
           {a.shot && st !== 'capture' && <span class="badge-icon" title="달 때의 화면이 함께 저장되어 있습니다"><Camera {...ICON} size={14} /></span>}
+          {(a.images?.length ?? 0) > 0 && <span class="badge-icon"><ImageIcon {...ICON} size={14} /> {a.images!.length}</span>}
           {(a.clips?.length ?? 0) > 0 && <span class="badge-icon"><Film {...ICON} size={14} /> {a.clips!.length}</span>}
           {a.replies.length > 0 && <span class="badge-icon"><MessageSquare {...ICON} size={14} /> {a.replies.length}</span>}
         </button>

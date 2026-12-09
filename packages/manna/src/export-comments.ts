@@ -120,6 +120,11 @@ export async function commentsHtml(d: MannaDoc, s: Screen, picked: Annotation[],
         if (u) clips.push(`<figure class="clip"><video src="${u}" controls loop muted playsinline></video><figcaption>녹화 ${(c.ms / 1000).toFixed(1)}초 · ${esc(c.author)} · ${esc(when(c.at))}</figcaption></figure>`);
       }
     }
+    const imgs: string[] = [];
+    for (const im of a.images ?? []) {
+      const u = await dataUrl(im.sha, im.type);
+      if (u) imgs.push(`<figure class="imgs"><img src="${u}" alt="${esc(im.name ?? '')}"${im.w && im.h ? ` width="${im.w}" height="${im.h}"` : ''}>${im.name ? `<figcaption>${esc(im.name)}</figcaption>` : ''}</figure>`);
+    }
     const links = linksOf(d, (e) => e.kind === 'comment' && e.screen === s.id && e.ann === a.id).map(({ other }) => {
       const l = endLabel(d, other);
       return `<li><b>${esc(l.tag)}</b> ${esc(l.text)}</li>`;
@@ -136,6 +141,7 @@ export async function commentsHtml(d: MannaDoc, s: Screen, picked: Annotation[],
   ${shot ? `<figure class="shot"><div class="frame"><img src="${shot}" alt="${esc(tag)} 를 달 때의 화면">${box ? `<div class="box" style="left:${box.x * 100}%;top:${box.y * 100}%;width:${box.w * 100}%;height:${box.h * 100}%"></div>` : ''}</div><figcaption>${a.kind === 'capture' ? '캡처' : 'Comment 를 달 때의 화면'}${box ? ' — 빨간 박스가 대상' : ''}</figcaption></figure>` : ''}
   ${clips.join('\n')}
   <div class="body">${a.body.trim() ? mdToHtml(a.body) : '<p class="muted">본문 없음</p>'}</div>
+  ${imgs.join('\n')}
   ${a.replies.length ? `<ol class="replies">${a.replies.map((r) => `<li><div class="meta">${esc(r.author)} · ${esc(when(r.at))}</div>${mdToHtml(r.body)}</li>`).join('')}</ol>` : ''}
   ${links.length ? `<div class="links"><div class="label">연결</div><ul>${links.join('')}</ul></div>` : ''}
   ${anchor ? `<details class="anchor"><summary>대상 요소</summary><dl>${anchor.page ? `<dt>페이지</dt><dd class="mono">${esc(anchor.page)}</dd>` : ''}<dt>선택자</dt><dd class="mono">${esc(anchor.fp.selector)}</dd>${anchor.fp.text ? `<dt>글자</dt><dd>${esc(anchor.fp.text)}</dd>` : ''}${anchor.trail?.length ? `<dt>상태</dt><dd>${esc(anchor.trail.join(' › '))}</dd>` : ''}${anchor.html ? `<dt>HTML</dt><dd><pre><code>${esc(anchor.html)}</code></pre></dd>` : ''}</dl></details>` : ''}
@@ -144,7 +150,7 @@ export async function commentsHtml(d: MannaDoc, s: Screen, picked: Annotation[],
       tag, no, version: a.version, group: gname ?? null, title: a.title ?? '', author: a.author, assignee: a.assignee ?? '', done: a.done ?? null, createdAt: a.createdAt,
       body: a.body, replies: a.replies.map((r) => ({ author: r.author, at: r.at, body: r.body })),
       anchor: anchor ? { page: anchor.page, selector: anchor.fp.selector, text: anchor.fp.text, html: anchor.html, trail: anchor.trail } : null,
-      shotBox: box ?? null, clips: (a.clips ?? []).length,
+      shotBox: box ?? null, clips: (a.clips ?? []).length, images: (a.images ?? []).length,
       links: linksOf(d, (e) => e.kind === 'comment' && e.screen === s.id && e.ann === a.id).map(({ other }) => endLabel(d, other)),
     });
   }
@@ -198,6 +204,7 @@ figure { margin: 0 0 12px; }
 .box { position: absolute; border: 3px solid #dc2626; border-radius: 3px; box-shadow: 0 0 0 9999px rgb(0 0 0 / .18); }
 figcaption { font-size: 12px; color: var(--m); margin-top: 4px; }
 .clip video { width: 100%; border-radius: 8px; background: #000; }
+.imgs img { max-width: 100%; height: auto; display: block; border: 1px solid var(--b); border-radius: 8px; }
 .body p { margin: 0 0 8px; }
 .body h3, .body h4 { margin: 12px 0 6px; }
 blockquote { margin: 0 0 8px; padding: 2px 12px; border-left: 3px solid var(--b); color: var(--m); }

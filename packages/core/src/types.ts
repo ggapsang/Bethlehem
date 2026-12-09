@@ -154,6 +154,17 @@ export interface Clip {
   at: string;
 }
 
+/** Comment 에 붙인 그림 파일 (파일 고르기 · 붙여넣기 · 끌어 놓기). sha 의 블롭이 그 파일 그대로다 */
+export interface ImageRef {
+  sha: string;
+  /** MIME (image/png 등) */
+  type: string;
+  w: number;
+  h: number;
+  /** 원래 파일 이름 */
+  name?: string;
+}
+
 export interface Reply {
   id: string;
   author: string;
@@ -189,6 +200,8 @@ export interface Annotation {
   /** 마크다운. 할 일은 - [ ] 체크박스로 */
   body: string;
   clips?: Clip[];
+  /** 붙인 그림 — 본문 아래에 차례대로 보인다 */
+  images?: ImageRef[];
   /** 달 때의 화면 전체 — 나중에 이 Comment 를 열면 이 그림과 박스가 보인다 */
   shot?: Shot;
   author: string;

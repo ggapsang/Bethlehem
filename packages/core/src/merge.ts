@@ -3,7 +3,7 @@
  * - Comment·답글은 id 로 맞춘다. 원본에 없는 것은 덧붙인다.
  * - 같은 Comment 의 본문이 다르면: 원본이 보낸 뒤로 그대로면 회신본을 쓰고, 원본도 바뀌었으면 충돌 —
  *   원본 본문은 두고 회신본 본문을 답글로 남긴다 (아무것도 잃지 않는다).
- * - 개요도 같은 규칙. 클립·달 때 화면은 합집합.
+ * - 개요도 같은 규칙. 클립·붙인 그림·달 때 화면은 합집합.
  */
 import type { Annotation, BlobStore, EncodedBlob, MannaDoc } from './types';
 import { now, uid } from './doc';
@@ -82,6 +82,7 @@ export function mergeDoc(base: MannaDoc, incoming: MannaDoc, baseBlobs: BlobStor
         if (!versions.has(copy.version)) copy.version = latest;
         s.annotations.push(copy);
         for (const c of copy.clips ?? []) takeBlob(c.sha);
+        for (const i of copy.images ?? []) takeBlob(i.sha);
         if (copy.shot) takeBlob(copy.shot.sha);
         r.added++;
         continue;
@@ -141,6 +142,11 @@ export function mergeDoc(base: MannaDoc, incoming: MannaDoc, baseBlobs: BlobStor
         a.clips = [...(a.clips ?? []), c];
         takeBlob(c.sha);
         r.clips++;
+      }
+      for (const i of ia.images ?? []) {
+        if ((a.images ?? []).some((x) => x.sha === i.sha)) continue;
+        a.images = [...(a.images ?? []), i];
+        takeBlob(i.sha);
       }
       if (!a.shot && ia.shot) {
         a.shot = ia.shot;

@@ -506,6 +506,14 @@ button.cgroup-toggle:hover { background: var(--bg-hover); color: var(--text-prim
 .clip { margin: 0; display: flex; flex-direction: column; gap: var(--unit-1); }
 .clip video { width: 100%; border-radius: var(--unit-1-5); background: var(--black); display: block; }
 .clip-missing { padding: var(--unit-4); text-align: center; background: var(--bg-hover); border-radius: var(--unit-1-5); }
+/* Comment 에 붙인 그림 (AnnImages) */
+.ann-imgs { display: flex; flex-wrap: wrap; gap: var(--unit-2); }
+.ann-img { padding: 0; border: 1px solid var(--border); border-radius: var(--unit-1-5); background: var(--bg-hover); overflow: hidden; cursor: zoom-in; max-width: 100%; }
+.ann-img img { display: block; height: 120px; width: auto; max-width: 100%; object-fit: contain; }
+.ann-img.is-big { flex-basis: 100%; cursor: zoom-out; }
+.ann-img.is-big img { height: auto; width: 100%; }
+.ann-img-missing { display: block; width: 120px; height: 120px; }
+.gal-imgs { padding: 0 var(--unit-3) var(--unit-3); }
 
 .composer {
   display: flex; flex-direction: column; gap: var(--unit-2);
