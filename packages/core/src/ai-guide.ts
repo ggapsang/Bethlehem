@@ -38,7 +38,7 @@ ${screens}
      {kind "screen", screen} = 화면 전체. 예: 기획안 화면의 Comment 와 실제 제품 화면의 같은 자리를 이어 둔다.
 2. Comment = screens[].annotations[]. 번호는 같은 version 인 Comment 들 사이에서의 순서(1부터)다. 완료로 숨겨도 번호는 그대로.
    title(제목), body(마크다운 본문), author(쓴 사람) → assignee(담당), group(meta.groups 의 id, 없으면 그룹 없음), done{by, at}(있으면 완료), replies[]{author, at, body}(답글),
-   kind "capture"(그 순간의 화면을 찍어 둔 Comment), clips[]{sha, type}(녹화 영상), createdAt, updatedAt.
+   kind "capture"(그 순간의 화면을 찍어 둔 Comment), clips[]{sha, type}(녹화 영상), images[]{sha, type, w, h, name}(붙인 그림 파일), createdAt, updatedAt.
 3. Comment 가 가리키는 자리 = anchor. 없으면 화면 전체에 단 Comment.
    anchor.html   대상 요소의 실제 HTML 조각 (가장 먼저 볼 것)
    anchor.fp     요소 지문: id, selector(CSS 선택자), tag, classes, text(요소의 글자), attrs, ancestry(id 가 있는 조상, 가까운 것부터)

@@ -10,6 +10,7 @@ import { toggleGroup } from '../actions';
 import { commentSections, groupName } from '../groups';
 import { doc, groupView, popHidden, rev, selected, shownAnnotations } from '../store';
 import { Detail } from '../ui/Popover';
+import { AnnImages } from '../ui/AnnImages';
 import { Who } from '../ui/Who';
 import { useBlobUrl } from './media';
 
@@ -35,7 +36,7 @@ function ClipVideo({ sha, type }: { sha: string; type: string }) {
 
 export function SiteGallery({ host, scr, v, hasCopy, copyLabel = '마지막 사본 보기', onCopy }: { host: Host; scr: Screen; v: ScreenVersion; hasCopy: boolean; copyLabel?: string; onCopy: () => void }) {
   rev.value;
-  const list = shownAnnotations.value.filter((a) => a.shot || (a.clips?.length ?? 0) > 0);
+  const list = shownAnnotations.value.filter((a) => a.shot || (a.clips?.length ?? 0) > 0 || (a.images?.length ?? 0) > 0);
   const rest = shownAnnotations.value.length - list.length;
   const gs = doc.value.meta.groups ?? [];
   const grouped = gs.length > 0 && groupView.value;
@@ -68,11 +69,13 @@ export function SiteGallery({ host, scr, v, hasCopy, copyLabel = '마지막 사�
                     <span class="gal-title ellipsis">{a.title || a.body.split('\n').find((l) => l.trim())?.replace(/^[#>\-*\s[\]x]+/, '') || '제목 없음'}</span>
                     <span class="grow" />
                     {g && <span class="chip chip-group" title="그룹">{g}</span>}
+                    {(a.images?.length ?? 0) > 0 && <span class="badge-icon"><ImageIcon {...ICON} size={14} /> {a.images!.length}</span>}
                     {(a.clips?.length ?? 0) > 0 && <span class="badge-icon"><Film {...ICON} size={14} /> {a.clips!.length}</span>}
                   </div>
                   <Who a={a} />
                   <Shot a={a} />
                 </button>
+                {!on && <AnnImages images={a.images} class="gal-imgs" />}
                 {(a.clips ?? []).length > 0 && (
                   <div class="gal-clips">
                     {a.clips!.map((c) => <ClipVideo key={c.id} sha={c.sha} type={c.type} />)}

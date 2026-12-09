@@ -40,6 +40,7 @@ export function referencedShas(doc: MannaDoc): Set<string> {
   for (const s of doc.screens) {
     for (const a of s.annotations) {
       for (const c of a.clips ?? []) used.add(c.sha);
+      for (const i of a.images ?? []) used.add(i.sha);
       if (a.shot) used.add(a.shot.sha);
     }
     for (const v of s.versions) {
