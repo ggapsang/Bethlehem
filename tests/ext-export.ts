@@ -1,0 +1,70 @@
+/* 크롬 확장 — 링크 내보내기 확인 (브라우저 없이 노드로)
+ *
+ *   npx tsx tests/ext-export.ts
+ *
+ * 가짜 Comment 로 문서를 만들고 serializeManna → parseManna 로 되읽어 화면 수 · 그룹 · 쓴 사람(서명 있을 때 · 없을 때) · 버전 · 파일 이름을 본다. */
+import assert from 'node:assert/strict';
+import { parseManna, serializeManna } from '@core';
+import { buildLinkDoc, linkFileName, nextVersion, type LinkComment, type LinkInput } from '../apps/extension/src/export';
+
+const PAGE = 'https://example.com/app/list';
+const t = '2026-12-10T00:00:00.000Z';
+const c = (id: string, author: string, home?: string): LinkComment => ({
+  id, version: 1, body: `본문 ${id}`, author, createdAt: t, updatedAt: t, replies: [], history: [],
+  page: PAGE, url: `${PAGE}?q=1`, pageTitle: '목록', ...(home ? { home } : {}),
+});
+
+const input = (signature?: string): LinkInput => ({
+  page: PAGE,
+  url: `${PAGE}?q=1`,
+  title: '목록 화면',
+  comments: [c('a', ''), c('b', '김'), c('c', '', 'g1'), c('d', '이', 'g2'), c('e', '', `page:${PAGE}`), c('f', '', 'nope')],
+  groups: [{ id: 'g1', name: '보류' }, { id: 'g2', name: '확인', parent: 'g1' }],
+  memos: [{ title: '개요', body: '첫 메모' }, { title: '', body: '둘째' }, { title: '', body: '' }],
+  version: 'v0.4.0',
+  signature,
+});
+
+const roundTrip = (i: LinkInput) => parseManna(serializeManna(buildLinkDoc(i, t), new Map(), { js: '', css: '' })).doc;
+
+// 서명 있음
+const d = roundTrip(input(' 박 '));
+assert.equal(d.screens.length, 1);
+const s = d.screens[0];
+assert.equal(s.title, '목록 화면');
+assert.equal(s.versions[0].source?.mode, 'site');
+assert.equal(s.versions[0].entry, `${PAGE}?q=1`);
+assert.equal(d.meta.version, '0.4.0');
+assert.equal(d.changelog.at(-1)?.version, '0.4.0');
+assert.equal(d.changelog.at(-1)?.author, '박');
+assert.deepEqual(d.meta.groups, [{ id: 'g1', name: '보류' }, { id: 'g2', name: '보류 › 확인' }]);
+const by = Object.fromEntries(s.annotations.map((a) => [a.id, a]));
+assert.deepEqual(s.annotations.map((a) => a.author), ['박', '김', '박', '이', '박', '박']);
+assert.deepEqual(s.annotations.map((a) => a.group ?? null), [null, null, 'g1', 'g2', null, null]);
+for (const a of s.annotations) {
+  assert.equal(a.version, 1);
+  for (const k of ['page', 'url', 'pageTitle', 'home']) assert.ok(!(k in a), `${a.id} 에 ${k} 가 남음`);
+}
+assert.equal(by.c.body, '본문 c');
+assert.deepEqual(d.participants.map((p) => p.name).sort(), ['김', '박', '이']);
+assert.equal(s.notes, '첫 메모');
+assert.equal(s.notesTitle, '개요');
+assert.equal(s.moreNotes?.length, 1);
+assert.equal(s.moreNotes?.[0].title, '노트 2');
+assert.equal(s.moreNotes?.[0].body, '둘째');
+
+// 서명 없음 — 빈 쓴 사람은 그대로
+const n = roundTrip(input());
+assert.deepEqual(n.screens[0].annotations.map((a) => a.author), ['', '김', '', '이', '', '']);
+assert.equal(n.changelog.at(-1)?.author, '');
+assert.deepEqual(n.participants.map((p) => p.name).sort(), ['김', '이']);
+
+// 파일 이름 · 다음 버전
+assert.equal(linkFileName('목록 화면', 'v0.4.0'), '목록 화면_v0.4.0.terr.html');
+assert.equal(linkFileName('a/b:c', '0.5.0'), 'a_b_c_v0.5.0.terr.html');
+assert.equal(nextVersion(null), '0.1.0');
+assert.equal(nextVersion('0.4.0'), '0.5.0');
+assert.equal(nextVersion('v0.9.3'), '0.10.0');
+assert.equal(nextVersion('1.2'), '1.3');
+
+console.log('ext-export: 통과');
