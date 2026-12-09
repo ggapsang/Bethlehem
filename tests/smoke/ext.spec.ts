@@ -236,6 +236,22 @@ export const extSpecs: Spec[] = [
       check('패널 머리 — 피커 · 녹화 · 내보내기', head === '피커,● 녹화,내보내기', head);
       check('패널 — 사이트 줄 · 프로젝트 · 기본 이름이 없다', !(await panel.$('#site, #project, #user, #pin, .tabs')));
 
+      // 테마 — 머리의 아이콘(글 없음)을 누르면 테라리움, 다시 누르면 기본. 다시 열어도 기억한다
+      const look = () => panel.evaluate(() => ({ t: document.documentElement.dataset.theme ?? '', bg: getComputedStyle(document.body).backgroundColor }));
+      const before = await look();
+      check('테마 아이콘 — 글 없이 제목만', (await panel.$eval('#theme', (b) => b.textContent!.trim() === '' && b.getAttribute('title') === '테마' && !!b.querySelector('img[src="icon-64.png"]'))));
+      await panel.click('#theme');
+      const on = await look();
+      check('테마 — 누르면 테라리움(바탕 #EEF2EA)', on.t === 'terrarium' && on.bg === 'rgb(238, 242, 234)', JSON.stringify(on));
+      await panel.reload();
+      await page.bringToFront();
+      const kept = await until(async () => ((await look()).t === 'terrarium' ? look() : null), 3000);
+      check('테마 — 다시 열어도 기억한다', kept?.bg === 'rgb(238, 242, 234)', JSON.stringify(kept));
+      await until(() => panel.evaluate((p) => document.getElementById('l-path')!.textContent === p, `${host}/`), 5000);
+      await panel.click('#theme');
+      const off = await look();
+      check('테마 — 다시 누르면 기본', off.t === '' && off.bg === before.bg && (await e.sw.evaluate(() => chrome.storage.local.get('theme'))).theme === 'default', JSON.stringify(off));
+
       const pick = async (x: number, y: number) => {
         await page.mouse.move(x, y);
         await page.keyboard.down('Alt');

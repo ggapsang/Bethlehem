@@ -388,5 +388,21 @@ chrome.tabs.onUpdated.addListener((_id, info, t) => {
   if (t.active && (info.url || info.status === 'complete' || info.title)) void render();
 });
 
+/* ── 테마 — 아이콘을 누르면 기본 ↔ 테라리움 ─────────────────────────── */
+type Theme = 'default' | 'terrarium';
+const setTheme = (t: Theme) => {
+  if (t === 'terrarium') document.documentElement.dataset.theme = t;
+  else delete document.documentElement.dataset.theme;
+};
+void chrome.storage.local.get('theme').then((r) => setTheme(r.theme === 'terrarium' ? 'terrarium' : 'default'));
+$('theme').onclick = () => {
+  const next: Theme = document.documentElement.dataset.theme === 'terrarium' ? 'default' : 'terrarium';
+  setTheme(next);
+  void chrome.storage.local.set({ theme: next });
+};
+chrome.storage.onChanged.addListener((ch, area) => {
+  if (area === 'local' && ch.theme) setTheme(ch.theme.newValue === 'terrarium' ? 'terrarium' : 'default');
+});
+
 void send<RecState>({ t: 'recState' }).then(showRec);
 void render();

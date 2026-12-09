@@ -12,6 +12,7 @@
 
 ## 버전 없음 — 다음에 올릴 때
 
+- 크롬 확장: 사이드 패널 테마 — 머리의 앱 아이콘(20px, 제목 "테마")을 누르면 기본 ↔ 테라리움. 테라리움은 캔버스 시안 그대로의 밝은 단색(바탕 Mist #EEF2EA · 카드 흰색 · 글 #1F2A1C · 강조 Leaf #3F7D2B · 위험 #9A4B3A · 아래 Soil 띠), 그라데이션 없음. chrome.storage.local theme 에 기억. 스모크 ext-panel 에 켜기 · 다시 열기 · 끄기.
 - 크롬 확장: Comment 에 이미지 — 작성 · 편집 창(페이지 · 패널 · ＋ Comment)의 "이미지", 붙여넣기 · 끌어 놓기, 썸네일 × 로 빼기. 카드 · 페이지 창에 보이고, 내보낸 문서에 파일째 들어간다(Annotation.images). 스모크 ext-panel 에 붙이기 · 빼기 · 내보내기 확인.
 - 크롬 확장: 링크 그룹 · 우클릭 메뉴 · 메모 · 링크 단위 내보내기를 한데 묶었다. 쓰던 데이터는 그대로 둔다 — 예전 Comment 의 project 칸 · 예전 노트 저장소 · 저장해 둔 프로젝트 · 이름 설정을 지우지 않는다(노트는 "메모 1" 로 베껴 온다). 녹화 키 표시가 shadow DOM 안의 비밀번호 칸도 가린다. 스모크에 ext-menu · ext-memos 를 넣었다.
 - 크롬 확장: 내보내기가 지금 링크(페이지 하나)를 문서 한 장으로 — `exportLink` (apps/extension/src/export.ts). 화면 하나(URL 화면), 그룹은 문서의 Comment 그룹(`meta.groups`, 하위 그룹은 "그룹 › 하위" 이름으로 펴진다 — 문서 그룹에는 겹이 없다), 메모는 화면 노트(첫 메모 = 첫 탭, 나머지 = 노트 탭), 버전은 `meta.version` 과 변경 내역에(앞의 v 는 뗀다), 서명을 주면 쓴 사람이 빈 Comment 에 들어간다. 파일 이름은 프로그램과 같은 `제목_v버전.terr.html`. 페이지마다 마지막으로 내보낸 버전은 `chrome.storage.local` 의 `exportVersions` 에 두고 `nextVersion` 이 둘째 자리를 올린다(없으면 0.1.0, 0.4.0 → 0.5.0). 예전 `exportProject` · `pagesOf` 는 사이드 패널이 옮겨 갈 때까지 남겨 둔다. 노드 확인 `npx tsx tests/ext-export.ts`(화면 수 · 그룹 · 서명 있을 때/없을 때 쓴 사람 · 버전 · 메모 · 파일 이름 · 다음 버전).
