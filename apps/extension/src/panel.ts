@@ -1,23 +1,27 @@
 /// <reference types="chrome" />
 /* 테라리움 확장 — 사이드 패널
- *   - 이 사이트에서 켜기/끄기 · 기본 이름 · 피커 · 녹화
- *   - 프로젝트: 주소 규칙으로 저절로 나뉘고, 직접 만들고 · 규칙을 고치고 · Comment 를 옮긴다. 프로젝트마다 테라리움 파일로 내보낸다
- *   - 자유 노트(페이지마다) · Comment 카드(편집 · 옮기기 · 지우기, 달 때 찍은 화면 · 클립) */
-import { allComments, commentsOf, getBlob, getNote } from './db';
-import { exportProject, pagesOf } from './export';
-import { classify, normRule, originOf, pageKey, ruleKey, settings, type ExtComment, type Project, type RecState, type Settings, type ToContent, type ToWorker } from './shared';
+ *   - 피커 · 녹화 · 내보내기(지금 링크 하나 → 테라리움 파일 하나: 버전 · 이름 넣기)
+ *   - 지금 링크(origin + pathname)만 보인다: 메모 · 그룹(그룹 안에 그룹) · Comment 카드(편집 · 옮기기 · 지우기)
+ *   - ＋ Comment — 피커 없이 화면 전체에 다는 Comment (보이는 화면을 찍어 둔다) */
+import { commentsOf, getBlob } from './db';
+import { exportLink, lastVersion, nextVersion, recordVersion } from './export';
+import { memosOf, mountMemos } from './memos';
+import { groupPath, pageKey, settings, shortUrl, type ExtComment, type Group, type RecState, type Settings, type ToContent, type ToWorker } from './shared';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const send = <T = unknown>(m: ToWorker): Promise<T> => chrome.runtime.sendMessage(m);
 const toTab = (m: ToContent) => (tab?.id == null ? Promise.reject(new Error('no tab')) : chrome.tabs.sendMessage(tab.id, m));
 const urls: string[] = [];
 let tab: chrome.tabs.Tab | undefined;
-let s: Settings = { sites: [], user: '', projects: [], pin: null };
-let chosen = ''; // 패널에서 보고 있는 프로젝트
-let chosenFor = ''; // 그 선택을 한 페이지 — 페이지가 바뀌면 그 페이지의 프로젝트로 돌아간다
-let view: 'page' | 'project' = 'page';
+let page = '';
+let s: Settings = { sites: [], groups: [], sig: '' };
 let editing: string | null = null; // 편집 중인 Comment 카드
+/** 이름을 받는 중 — null: 맨 위에 새 그룹, 그룹 id: 그 안에 새 그룹 */
+let naming: string | null | undefined;
+let renaming: string | null = null;
+let memosFor = '';
 let seq = 0;
+const closed = new Set<string>(JSON.parse(localStorage.getItem('closed') ?? '[]') as string[]);
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
@@ -38,13 +42,7 @@ async function blobUrl(sha: string): Promise<string | null> {
 }
 const when = (iso: string) => new Date(iso).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const isWeb = (u: string) => /^https?:/.test(u);
-const focused = (id: string) => document.activeElement === $(id);
-
-/** 이 주소에 맞은 규칙 (가장 긴 것) */
-function ruleFor(url: string, p: Project): string {
-  const key = ruleKey(url);
-  return p.rules.filter((r) => normRule(r) && key.startsWith(normRule(r))).sort((a, b) => normRule(b).length - normRule(a).length)[0] ?? '';
-}
+const groupsHere = () => s.groups.filter((g) => g.page === page);
 
 /* ── 그리기 ───────────────────────────────────────────────────────── */
 async function render(): Promise<void> {
@@ -53,77 +51,123 @@ async function render(): Promise<void> {
   s = await settings();
   const url = tab?.url ?? '';
   const web = isWeb(url);
-  const page = web ? pageKey(url) : '';
-  const origin = web ? originOf(url) : '';
-  const all = await allComments();
+  const next = web ? pageKey(url) : '';
+  if (next !== page) {
+    // 다른 링크 — 그 링크에 걸린 입력은 접는다
+    editing = null;
+    naming = undefined;
+    renaming = null;
+    $('c-form').hidden = true;
+    $('ex-form').hidden = true;
+  }
+  page = next;
+  const list = page ? await commentsOf(page) : [];
   if (my !== seq) return;
 
-  // 사이트 · 이름
-  $('page').textContent = page || '웹 페이지가 아닙니다';
-  const on = !!origin && s.sites.includes(origin);
-  const site = $<HTMLButtonElement>('site');
-  site.hidden = !web;
-  site.textContent = on ? '이 사이트에서 끄기' : '이 사이트에서 켜기';
-  site.classList.toggle('primary', !on);
-  if (!focused('user')) $<HTMLInputElement>('user').value = s.user;
-
-  // 프로젝트
-  const here = web ? classify(url, s.projects) : null;
-  if (chosenFor !== page || !s.projects.some((p) => p.id === chosen)) {
-    chosen = here?.id ?? (s.projects.some((p) => p.id === chosen) ? chosen : (s.projects[0]?.id ?? ''));
-    chosenFor = page;
+  $('link').hidden = !web;
+  $<HTMLButtonElement>('export').disabled = !web;
+  $<HTMLButtonElement>('pick').disabled = !web;
+  if (!web) return void $('list').replaceChildren();
+  $('l-title').textContent = tab?.title?.trim() || list.find((c) => c.pageTitle)?.pageTitle || shortUrl(page);
+  $('l-path').textContent = shortUrl(page);
+  if (memosFor !== page) {
+    memosFor = page;
+    mountMemos($('memos'), page);
   }
-  const count = new Map<string, number>();
-  for (const c of all) count.set(c.project, (count.get(c.project) ?? 0) + 1);
-  const sel = $<HTMLSelectElement>('project');
-  sel.replaceChildren(...s.projects.map((p) => new Option(`${p.name} (${count.get(p.id) ?? 0})`, p.id)));
-  sel.value = chosen;
-  const pin = $<HTMLSelectElement>('pin');
-  pin.replaceChildren(new Option('주소 규칙대로 (자동)', ''), ...s.projects.map((p) => new Option(`${p.name} 에 넣기`, p.id)));
-  pin.value = s.pin && s.projects.some((p) => p.id === s.pin) ? s.pin : '';
-  $<HTMLButtonElement>('p-edit').disabled = !chosen;
-  $<HTMLButtonElement>('p-export').disabled = !chosen;
-  $('p-info').textContent = !web
-    ? ''
-    : s.pin && s.projects.some((p) => p.id === s.pin)
-      ? `다음 Comment → ${s.projects.find((p) => p.id === s.pin)!.name} (손으로 고름)`
-      : here
-        ? `이 페이지 → ${here.name} · 규칙 ${ruleFor(url, here)}`
-        : `이 페이지 → 새 프로젝트 ${new URL(url).host} 가 생긴다 (규칙 ${new URL(url).host}/)`;
 
-  // 보기 탭 · 노트
-  for (const b of document.querySelectorAll<HTMLButtonElement>('.tab')) b.classList.toggle('is-on', b.dataset.view === view);
-  $('note-box').hidden = view !== 'page' || !web;
-  if (web && !focused('note')) $<HTMLTextAreaElement>('note').value = (await getNote(page))?.body ?? '';
-
-  // 목록
+  // 그룹 나무 — 번호는 이 링크 안의 단 차례 (마커와 같다)
   urls.splice(0).forEach((u) => URL.revokeObjectURL(u));
-  const box = $('list');
-  const out: HTMLElement[] = [];
-  if (view === 'page') {
-    const list = page ? await commentsOf(page) : [];
-    for (const [i, c] of list.entries()) out.push(await card(c, i + 1));
-  } else {
-    const p = s.projects.find((x) => x.id === chosen);
-    const groups = p ? await pagesOf(p) : [];
-    for (const g of groups) {
-      out.push(el('div', 'group-head', `${g.title ? `${g.title} · ` : ''}${pageKey(g.url)}`));
-      if (g.note) out.push(el('div', 'group-note', g.note.body));
-      // 번호는 그 페이지 안의 차례 (페이지 보기 · 마커와 같다)
-      const order = await commentsOf(pageKey(g.url));
-      for (const c of g.comments) out.push(await card(c, order.findIndex((x) => x.id === c.id) + 1));
-    }
-  }
+  const groups = groupsHere();
+  const known = new Set(groups.map((g) => g.id));
+  const no = new Map(list.map((c, i) => [c.id, i + 1]));
+  const inGroup = (id: string | undefined) => list.filter((c) => (c.group && known.has(c.group) ? c.group : undefined) === id);
+  const count = (id: string): number => inGroup(id).length + groups.filter((g) => g.parent === id).reduce((n, g) => n + count(g.id), 0);
+
+  const tree = async (parent: string | undefined): Promise<HTMLElement[]> => {
+    const out: HTMLElement[] = [];
+    if (naming !== undefined && (naming ?? undefined) === parent) out.push(nameInput('', (name) => send({ t: 'addGroup', page, name, ...(parent ? { parent } : {}) })));
+    for (const g of groups.filter((x) => x.parent === parent)) out.push(await groupBox(g, count(g.id), await tree(g.id)));
+    for (const c of inGroup(parent)) out.push(await card(c, no.get(c.id)!, groups));
+    return out;
+  };
+  const out = await tree(undefined);
   if (my !== seq) return;
-  box.replaceChildren(...out);
+  $('list').replaceChildren(...out);
 }
 
-/** Comment 카드 — 편집 · 프로젝트 옮기기 · 지우기 */
-async function card(c: ExtComment, n: number): Promise<HTMLElement> {
+/** 그룹 이름 받기 — Enter 로 넣고, Esc · 빈칸으로 그만 */
+function nameInput(value: string, done: (name: string) => unknown): HTMLInputElement {
+  const i = el('input', 'field name-in');
+  i.value = value;
+  i.maxLength = 80;
+  let over = false;
+  const finish = async (ok: boolean) => {
+    if (over) return;
+    over = true;
+    naming = undefined;
+    renaming = null;
+    if (ok && i.value.trim()) await done(i.value.trim());
+    await render();
+  };
+  i.onkeydown = (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') void finish(true);
+    if (e.key === 'Escape') void finish(false);
+  };
+  i.onblur = () => void finish(true);
+  i.onclick = (e) => e.stopPropagation();
+  queueMicrotask(() => i.focus());
+  return i;
+}
+
+async function groupBox(g: Group, n: number, inner: HTMLElement[]): Promise<HTMLElement> {
+  const box = el('section', 'group');
+  box.dataset.id = g.id;
+  box.classList.toggle('is-closed', closed.has(g.id));
+  const head = el('div', 'group-head');
+  const add = el('button', 'btn icon add', '+');
+  add.title = '안에 그룹 추가';
+  const del = el('button', 'btn icon del', '×');
+  del.title = '그룹 지우기';
+  head.append(el('span', 'caret', closed.has(g.id) ? '▸' : '▾'));
+  if (renaming === g.id) head.append(nameInput(g.name, (name) => send({ t: 'renameGroup', id: g.id, name })));
+  else head.append(el('span', 'name', g.name), el('span', 'count', String(n)));
+  head.append(el('span', 'grow'), add, del);
+  const body = el('div', 'group-body');
+  body.append(...inner);
+  box.append(head, body);
+  head.onclick = () => {
+    if (closed.has(g.id)) closed.delete(g.id);
+    else closed.add(g.id);
+    localStorage.setItem('closed', JSON.stringify([...closed]));
+    void render();
+  };
+  head.querySelector('.name')?.addEventListener('dblclick', (e) => {
+    e.stopPropagation();
+    renaming = g.id;
+    void render();
+  });
+  add.onclick = (e) => {
+    e.stopPropagation();
+    closed.delete(g.id);
+    naming = g.id;
+    void render();
+  };
+  del.onclick = async (e) => {
+    e.stopPropagation();
+    if (!confirm(`그룹 "${g.name}" 지우기`)) return;
+    await send({ t: 'removeGroup', id: g.id });
+  };
+  return box;
+}
+
+/** Comment 카드 — 편집 · 그룹 옮기기 · 지우기 */
+async function card(c: ExtComment, n: number, groups: Group[]): Promise<HTMLElement> {
   const cardEl = el('article', 'card');
   cardEl.dataset.id = c.id;
   const head = el('div', 'card-head');
   head.append(el('span', 'no', String(n)), el('span', 'title', c.title ?? ''));
+  if (!c.anchor) head.append(el('span', 'tag', '화면 전체'));
   cardEl.append(head);
   if (editing === c.id) {
     const title = el('input', 'field');
@@ -152,12 +196,11 @@ async function card(c: ExtComment, n: number): Promise<HTMLElement> {
     queueMicrotask(() => body.focus());
     return cardEl;
   }
-  // 카드를 누르면 페이지에서 그 Comment 를 연다 (같은 페이지일 때)
+  // 카드를 누르면 페이지에서 그 Comment 를 연다 (화면 전체 Comment 는 화면 가운데에)
   head.style.cursor = 'pointer';
-  head.title = '페이지에서 보기';
   head.onclick = () => void toTab({ t: 'select', id: c.id }).catch(() => {});
   const edited = c.updatedAt !== c.createdAt ? ` · 고침 ${when(c.updatedAt)}` : '';
-  cardEl.append(el('div', 'meta', `${c.author} · ${when(c.createdAt)}${edited}`));
+  cardEl.append(el('div', 'meta', [c.author, when(c.createdAt)].filter(Boolean).join(' · ') + edited));
   if (c.body) cardEl.append(el('div', 'body', c.body));
   if (c.shot) {
     const u = await blobUrl(c.shot.sha);
@@ -187,22 +230,22 @@ async function card(c: ExtComment, n: number): Promise<HTMLElement> {
   const acts = el('div', 'acts');
   const edit = el('button', 'btn small', '편집');
   const move = el('select', 'field move');
-  move.title = '다른 프로젝트로 옮기기';
-  move.append(...s.projects.map((p) => new Option(p.id === c.project ? `프로젝트: ${p.name}` : `→ ${p.name} 로 옮기기`, p.id)));
-  move.value = c.project;
+  move.title = '그룹';
+  move.append(new Option('그룹 없음', ''), ...groups.map((g) => new Option(groupPath(g.id, groups), g.id)));
+  move.value = c.group && groups.some((g) => g.id === c.group) ? c.group : '';
   const del = el('button', 'btn small danger', '지우기');
   acts.append(edit, move, del);
   cardEl.append(acts);
   edit.onclick = () => ((editing = c.id), void render());
-  move.onchange = () => void send({ t: 'move', id: c.id, project: move.value });
+  move.onchange = () => void send({ t: 'move', id: c.id, group: move.value || null });
   del.onclick = async () => {
-    if (!confirm(`#${n} ${c.title ?? ''} — 지웁니다. 되돌릴 수 없습니다.`)) return;
+    if (!confirm(`#${n} ${c.title ?? ''} 지우기`)) return;
     await send({ t: 'remove', id: c.id });
   };
   return cardEl;
 }
 
-/* ── 녹화 · 피커 · 사이트 ─────────────────────────────────────────── */
+/* ── 녹화 · 피커 ──────────────────────────────────────────────────── */
 function showRec(r: RecState): void {
   const b = $('rec');
   b.classList.toggle('is-on', r.on);
@@ -221,95 +264,105 @@ $('pick').onclick = async () => {
 };
 // 피커를 패널에서 켰으면 키보드는 아직 패널에 있다 — 여기서 친 Esc 도 페이지의 피커 · 창을 내린다
 addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape' || e.defaultPrevented || (e.target as Element).closest?.('.card, form')) return;
+  if (e.key !== 'Escape' || e.defaultPrevented || (e.target as Element).closest?.('.card, form, input, textarea, #memos')) return;
   void toTab({ t: 'esc' }).catch(() => {});
   say('');
 });
-$('site').onclick = async () => {
-  const url = tab?.url ?? '';
-  const origin = originOf(url);
-  if (!isWeb(url)) return;
-  if (s.sites.includes(origin)) return void send({ t: 'disable', origin, tabId: tab?.id });
-  // 다시 왔을 때도 저절로 붙으려면 그 사이트 권한 — 이 사이트만 묻는다 (사용자 동작 안에서)
-  await chrome.permissions.request({ origins: [`${origin}/*`] }).catch(() => false);
-  await send({ t: 'enable', origin, tabId: tab?.id });
-};
-$<HTMLInputElement>('user').onchange = async (e) => {
-  await send({ t: 'setUser', name: (e.target as HTMLInputElement).value });
-};
 
-/* ── 프로젝트 ─────────────────────────────────────────────────────── */
-let formFor: string | null = null; // 고치는 프로젝트 id — 새로 만들 때는 ''
-function openForm(p: Project | null): void {
-  formFor = p?.id ?? '';
-  const url = tab?.url ?? '';
-  $<HTMLInputElement>('p-name').value = p?.name ?? '';
-  $<HTMLTextAreaElement>('p-rules').value = p ? p.rules.join('\n') : isWeb(url) ? ruleKey(url) : '';
-  $('p-del').hidden = !p;
-  $('p-form').hidden = false;
-  $('p-name').focus();
-}
-$('p-new').onclick = () => openForm(null);
-$('p-edit').onclick = () => openForm(s.projects.find((p) => p.id === chosen) ?? null);
-$('p-cancel').onclick = () => ($('p-form').hidden = true);
-$('p-form').onsubmit = async (e) => {
-  e.preventDefault();
-  const rules = $<HTMLTextAreaElement>('p-rules').value.split('\n').map((r) => r.trim()).filter(Boolean);
-  const p = await send<Project>({ t: 'saveProject', project: { ...(formFor ? { id: formFor } : {}), name: $<HTMLInputElement>('p-name').value, rules } });
-  $('p-form').hidden = true;
-  chosen = p.id;
-  chosenFor = pageKey(tab?.url ?? '');
-  await render();
-};
-$('p-del').onclick = async () => {
-  const p = s.projects.find((x) => x.id === formFor);
-  if (!p || !confirm(`프로젝트 "${p.name}" 를 지웁니다. 안의 Comment 는 지워지지 않고 주소 규칙대로 다른 프로젝트로 갑니다.`)) return;
-  await send({ t: 'removeProject', id: p.id });
-  $('p-form').hidden = true;
-};
-$<HTMLSelectElement>('project').onchange = (e) => {
-  chosen = (e.target as HTMLSelectElement).value;
+/* ── 그룹 ─────────────────────────────────────────────────────────── */
+$('g-add').onclick = () => {
+  naming = null;
   void render();
 };
-$<HTMLSelectElement>('pin').onchange = async (e) => {
-  await send({ t: 'setPin', project: (e.target as HTMLSelectElement).value || null });
-  await render();
+
+/* ── ＋ Comment — 화면 전체 ───────────────────────────────────────── */
+const cForm = $<HTMLFormElement>('c-form');
+const cTitle = $<HTMLInputElement>('c-title');
+const cBody = $<HTMLTextAreaElement>('c-body');
+const closeCompose = () => {
+  cForm.hidden = true;
+  cTitle.value = cBody.value = '';
 };
-$('p-export').onclick = async () => {
-  const p = s.projects.find((x) => x.id === chosen);
-  if (!p) return;
+$('c-add').onclick = () => {
+  cForm.hidden = false;
+  cTitle.focus();
+};
+$('c-cancel').onclick = closeCompose;
+cForm.onsubmit = async (e) => {
+  e.preventDefault();
+  if (!cTitle.value.trim() && !cBody.value.trim()) return cBody.focus();
+  if (tab?.id == null) return;
+  const r = await send<ExtComment | { error: string } | null>({ t: 'screen', tabId: tab.id, title: cTitle.value, body: cBody.value });
+  if (r && 'error' in r) return say(`추가하지 못했습니다 — ${r.error}`, true);
+  closeCompose();
+};
+cForm.onkeydown = (e) => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) cForm.requestSubmit();
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    closeCompose();
+  }
+};
+
+/* ── 내보내기 — 지금 링크 하나 ────────────────────────────────────── */
+const exForm = $<HTMLFormElement>('ex-form');
+const exVer = $<HTMLInputElement>('ex-ver');
+const exSigOn = $<HTMLInputElement>('ex-sig-on');
+const exSig = $<HTMLInputElement>('ex-sig');
+$('export').onclick = async () => {
+  if (!exForm.hidden) return void (exForm.hidden = true);
+  say('');
+  exVer.value = nextVersion((await lastVersion(page)) ?? null);
+  exSig.value = s.sig;
+  exSigOn.checked = false;
+  exSig.disabled = true;
+  exForm.hidden = false;
+  exVer.focus();
+};
+exSigOn.onchange = () => {
+  exSig.disabled = !exSigOn.checked;
+  if (exSigOn.checked) exSig.focus();
+};
+$('ex-cancel').onclick = () => (exForm.hidden = true);
+exForm.onkeydown = (e) => {
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    exForm.hidden = true;
+  }
+};
+exForm.onsubmit = async (e) => {
+  e.preventDefault();
+  const url = tab?.url ?? '';
+  if (!isWeb(url)) return;
+  const version = exVer.value.trim().replace(/^v/i, '');
+  if (!version) return exVer.focus();
+  const signature = exSigOn.checked ? exSig.value.trim() : '';
+  if (exSigOn.checked && !signature) return exSig.focus();
   try {
-    const r = await exportProject(p);
+    const comments = await commentsOf(page);
+    const r = await exportLink({
+      page,
+      url,
+      title: $('l-title').textContent || shortUrl(page),
+      comments,
+      groups: groupsHere().map((g) => ({ id: g.id, name: g.name, ...(g.parent ? { parent: g.parent } : {}) })),
+      memos: (await memosOf(page)).map((m) => ({ title: m.title, body: m.body })),
+      version,
+      ...(signature ? { signature } : {}),
+    });
     const a = el('a');
     a.href = URL.createObjectURL(new Blob([r.html], { type: 'text/html' }));
     a.download = r.file;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
-    say(`내보냄 — ${r.file} · 화면 ${r.screens} · Comment ${r.comments} · ${(r.html.length / 1048576).toFixed(1)}MB`);
+    await recordVersion(page, version);
+    if (signature) await send({ t: 'setSig', sig: signature });
+    exForm.hidden = true;
+    say(`내보냄 — ${r.file} · Comment ${r.comments} · ${(r.html.length / 1048576).toFixed(1)}MB`);
   } catch (err) {
     say(`내보내지 못했습니다 — ${(err as Error).message}`, true);
   }
 };
-
-/* ── 보기 · 노트 ──────────────────────────────────────────────────── */
-for (const b of document.querySelectorAll<HTMLButtonElement>('.tab')) {
-  b.onclick = () => {
-    view = b.dataset.view as typeof view;
-    void render();
-  };
-}
-let noteTimer = 0;
-const saveNote = async () => {
-  clearTimeout(noteTimer);
-  const url = tab?.url ?? '';
-  if (!isWeb(url)) return;
-  await send({ t: 'setNote', note: { page: pageKey(url), url, pageTitle: tab?.title, body: $<HTMLTextAreaElement>('note').value } });
-};
-$('note').oninput = () => {
-  clearTimeout(noteTimer);
-  noteTimer = setTimeout(() => void saveNote(), 500) as unknown as number;
-};
-$('note').onblur = () => void saveNote();
 
 /* ── 바뀜 따라가기 ────────────────────────────────────────────────── */
 chrome.runtime.onMessage.addListener((m: { t: string; rec?: RecState }) => {
@@ -318,9 +371,8 @@ chrome.runtime.onMessage.addListener((m: { t: string; rec?: RecState }) => {
 });
 chrome.tabs.onActivated.addListener(() => void render());
 chrome.tabs.onUpdated.addListener((_id, info, t) => {
-  if (t.active && (info.url || info.status === 'complete')) void render();
+  if (t.active && (info.url || info.status === 'complete' || info.title)) void render();
 });
-for (const b of document.querySelectorAll<HTMLButtonElement>('.tab')) b.classList.toggle('is-on', b.dataset.view === view);
 
 void send<RecState>({ t: 'recState' }).then(showRec);
 void render();

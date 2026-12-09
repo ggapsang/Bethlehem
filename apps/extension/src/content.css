@@ -46,8 +46,6 @@
 .row { display: flex; gap: 8px; align-items: center; }
 .row .grow { flex: 1; }
 .kbd { color: var(--text-2); font-size: 11px; }
-.name-row { display: flex; gap: 8px; align-items: center; }
-.name-row .field { flex: 1; }
 .btn {
   border: 1px solid var(--border); background: transparent; color: var(--text); border-radius: 8px; padding: 5px 12px;
   font: 600 12px/18px var(--font); cursor: pointer;

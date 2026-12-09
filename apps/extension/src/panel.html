@@ -9,57 +9,44 @@
     <span class="grow"></span>
     <button class="btn" id="pick" title="피커 (Alt+Shift+C)">피커</button>
     <button class="btn rec" id="rec" title="녹화 (Alt+Shift+R)">● 녹화</button>
+    <button class="btn primary" id="export">내보내기</button>
   </header>
 
-  <section class="bar">
-    <div class="page" id="page"></div>
-    <button class="btn small" id="site"></button>
-  </section>
-
-  <section class="bar">
-    <label class="lbl" for="user">기본 이름</label>
-    <input class="field" id="user" maxlength="40" placeholder="이름" />
-  </section>
-
-  <section class="box">
+  <form class="box ex" id="ex-form" hidden>
+    <label class="bar"><span class="lbl">버전</span><input class="field" id="ex-ver" maxlength="20" /></label>
+    <label class="bar"><input type="checkbox" id="ex-sig-on" /><span class="lbl">이름 넣기</span><input class="field" id="ex-sig" maxlength="40" disabled /></label>
     <div class="bar">
-      <label class="lbl" for="project">프로젝트</label>
-      <select class="field" id="project"></select>
+      <span class="grow"></span>
+      <button class="btn small" type="button" id="ex-cancel">취소</button>
+      <button class="btn small primary" type="submit">내보내기</button>
     </div>
-    <div class="bar wrap">
-      <button class="btn small" id="p-new">새 프로젝트</button>
-      <button class="btn small" id="p-edit">규칙 · 이름</button>
-      <button class="btn small primary" id="p-export">테라리움 파일로 내보내기</button>
-    </div>
-    <div class="hint" id="p-info"></div>
-    <form class="editor" id="p-form" hidden>
-      <input class="field" id="p-name" maxlength="80" placeholder="프로젝트 이름" />
-      <textarea class="field" id="p-rules" rows="3" placeholder="kairos.xdt.com/monitor/"></textarea>
-      <div class="bar wrap">
-        <button class="btn small danger" type="button" id="p-del">프로젝트 지우기</button>
-        <span class="grow"></span>
-        <button class="btn small" type="button" id="p-cancel">취소</button>
-        <button class="btn small primary" type="submit">저장</button>
-      </div>
-    </form>
-    <div class="bar">
-      <label class="lbl" for="pin">다음 Comment</label>
-      <select class="field" id="pin"></select>
-    </div>
-  </section>
-
-  <nav class="tabs">
-    <button class="tab" data-view="page">이 페이지</button>
-    <button class="tab" data-view="project">프로젝트 전체</button>
-  </nav>
-
-  <section class="note-box" id="note-box">
-    <label class="lbl" for="note">자유 노트</label>
-    <textarea class="field" id="note" rows="4"></textarea>
-  </section>
+  </form>
 
   <div class="note-msg" id="msg"></div>
-  <main id="list"></main>
+
+  <section class="link" id="link" hidden>
+    <div class="link-head">
+      <div class="link-title" id="l-title"></div>
+      <div class="link-path" id="l-path"></div>
+    </div>
+    <div id="memos"></div>
+    <div class="bar">
+      <span class="lbl">그룹</span>
+      <button class="btn small" id="g-add" title="그룹 추가">+</button>
+      <span class="grow"></span>
+      <button class="btn small" id="c-add">＋ Comment</button>
+    </div>
+    <form class="editor inline" id="c-form" hidden>
+      <input class="field" id="c-title" maxlength="200" placeholder="제목" />
+      <textarea class="field" id="c-body" rows="3" placeholder="Comment"></textarea>
+      <div class="bar">
+        <span class="grow"></span>
+        <button class="btn small" type="button" id="c-cancel">취소</button>
+        <button class="btn small primary" type="submit">추가</button>
+      </div>
+    </form>
+    <main id="list"></main>
+  </section>
   <script src="panel.js"></script>
 </body>
 </html>

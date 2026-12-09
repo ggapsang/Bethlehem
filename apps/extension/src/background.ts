@@ -3,8 +3,8 @@
  * 사이트 켜기/끄기 · 화면 찍기(captureVisibleTab) · 저장(IndexedDB) · 단축키 · 배지 · 녹화(tabCapture → offscreen) */
 import type { Clip } from '@core';
 import { MAX_W } from '@manna/stage/record';
-import { allComments, commentsOf, deleteComment, getBlob, getComment, getNote, putBlob, putComment, putNote } from './db';
-import { classify, originOf, pageKey, settings, sha256, type Draft, type ExtComment, type Project, type RecState, type ToContent, type ToOffscreen, type ToWorker } from './shared';
+import { allComments, commentsOf, deleteComment, getBlob, getComment, getNote, putBlob, putComment } from './db';
+import { originOf, pageKey, settings, sha256, subtree, type Draft, type ExtComment, type Group, type RecState, type ToContent, type ToOffscreen, type ToWorker } from './shared';
 
 const SCRIPT_ID = 'terrarium-sites';
 
@@ -83,10 +83,6 @@ chrome.commands.onCommand.addListener(async (cmd, tab) => {
 });
 
 /* ── 저장 ─────────────────────────────────────────────────────────── */
-async function user(): Promise<string> {
-  return (await settings()).user;
-}
-
 /** 패널에 알리고, 켜진 탭의 마커를 다시 그린다 */
 function broadcast(m: { t: 'changed'; page?: string }): void {
   chrome.runtime.sendMessage(m).catch(() => {}); // 패널이 닫혀 있으면 받을 곳이 없다
@@ -95,61 +91,49 @@ function broadcast(m: { t: 'changed'; page?: string }): void {
   });
 }
 
-/* ── 프로젝트 — 주소 규칙으로 저절로, 필요하면 직접 (docs/EXTENSION_PLAN.md §3) ── */
-const hostOf = (url: string) => {
-  try {
-    return new URL(url).host;
-  } catch {
-    return url;
+/* ── 그룹 — 링크(page) 안에서 이름 붙여 만들고, 그룹 안에 그룹 (docs/EXTENSION_PLAN.md §3) ── */
+async function setGroups(list: Group[]): Promise<void> {
+  await chrome.storage.local.set({ groups: list });
+}
+async function addGroup(page: string, name: string, parent?: string): Promise<Group> {
+  const list = (await settings()).groups;
+  const up = parent ? list.find((g) => g.id === parent && g.page === page) : undefined;
+  const g: Group = { id: crypto.randomUUID(), name: name.trim().slice(0, 80) || '그룹', page, ...(up ? { parent: up.id } : {}), createdAt: new Date().toISOString() };
+  await setGroups([...list, g]);
+  broadcast({ t: 'changed', page });
+  return g;
+}
+async function renameGroup(id: string, name: string): Promise<void> {
+  const list = (await settings()).groups;
+  const g = list.find((x) => x.id === id);
+  if (!g || !name.trim()) return;
+  await setGroups(list.map((x) => (x.id === id ? { ...x, name: name.trim().slice(0, 80) } : x)));
+  broadcast({ t: 'changed', page: g.page });
+}
+/** 그룹과 안의 그룹을 지운다 — 든 Comment 는 지우지 않고 지운 그룹의 바깥으로 나온다 */
+async function removeGroup(id: string): Promise<void> {
+  const list = (await settings()).groups;
+  const g = list.find((x) => x.id === id);
+  if (!g) return;
+  const gone = subtree(id, list);
+  await setGroups(list.filter((x) => !gone.has(x.id)));
+  for (const c of await commentsOf(g.page)) {
+    if (!c.group || !gone.has(c.group)) continue;
+    const { group: _g, ...rest } = c;
+    await putComment(g.parent ? { ...rest, group: g.parent } : rest);
   }
-};
-async function setProjects(list: Project[]): Promise<void> {
-  await chrome.storage.local.set({ projects: list });
+  broadcast({ t: 'changed', page: g.page });
 }
-/** 이 주소의 프로젝트 — 맞는 규칙이 없으면 사이트 이름으로 하나 만든다(규칙 = 사이트 전체) */
-async function projectFor(url: string): Promise<string> {
-  const list = (await settings()).projects;
-  const hit = classify(url, list);
-  if (hit) return hit.id;
-  const p: Project = { id: crypto.randomUUID(), name: hostOf(url), rules: [`${hostOf(url)}/`], createdAt: new Date().toISOString() };
-  await setProjects([...list, p]);
-  return p.id;
+
+/** 예전 저장 모양(프로젝트 · 기본 이름 · 고정)을 걷는다 — Comment 는 그대로 페이지(링크)별로 보인다 */
+async function migrate(): Promise<void> {
+  await chrome.storage.local.remove(['projects', 'pin', 'user']);
 }
-/** 규칙이 바뀌면 손으로 넣지 않은 Comment 를 다시 나눈다 */
-async function reclassify(): Promise<void> {
-  for (const c of await allComments()) {
-    if (c.manual) continue;
-    const p = await projectFor(c.url);
-    if (p !== c.project) await putComment({ ...c, project: p });
-  }
-}
-async function saveProject(p: Omit<Project, 'id' | 'createdAt'> & { id?: string }): Promise<Project> {
-  const list = (await settings()).projects;
-  const clean = { name: p.name.trim().slice(0, 80) || '이름 없는 프로젝트', rules: p.rules.map((r) => r.trim()).filter(Boolean) };
-  const old = p.id ? list.find((x) => x.id === p.id) : undefined;
-  const next: Project = old ? { ...old, ...clean } : { id: crypto.randomUUID(), createdAt: new Date().toISOString(), ...clean };
-  await setProjects(old ? list.map((x) => (x.id === old.id ? next : x)) : [...list, next]);
-  await reclassify();
-  broadcast({ t: 'changed' });
-  return next;
-}
-async function removeProject(id: string): Promise<void> {
-  const s = await settings();
-  await setProjects(s.projects.filter((p) => p.id !== id));
-  if (s.pin === id) await chrome.storage.local.set({ pin: null });
-  // 그 프로젝트의 Comment 는 주소 규칙대로 다른 프로젝트로 간다
-  for (const c of await allComments()) if (c.project === id) await putComment({ ...c, project: '', manual: false });
-  await reclassify();
-  broadcast({ t: 'changed' });
-}
+chrome.runtime.onInstalled.addListener(() => void migrate());
 
 async function save(d: Draft): Promise<ExtComment> {
   const now = new Date().toISOString();
-  const s = await settings();
-  const pin = s.pin && s.projects.some((p) => p.id === s.pin) ? s.pin : null;
-  const author = (d.author ?? '').trim().slice(0, 40) || s.user || '이름 없음';
-  // 처음 쓴 이름이 기본 이름이 된다 (패널에서 바꾼다)
-  if (!s.user && d.author?.trim()) await chrome.storage.local.set({ user: author });
+  const group = d.group && (await settings()).groups.some((g) => g.id === d.group && g.page === d.page) ? d.group : undefined;
   const c: ExtComment = {
     id: crypto.randomUUID(),
     version: 1,
@@ -158,7 +142,7 @@ async function save(d: Draft): Promise<ExtComment> {
     body: d.body,
     ...(d.shot ? { shot: d.shot } : {}),
     ...(d.clips?.length ? { clips: d.clips } : {}),
-    author,
+    author: '',
     createdAt: now,
     updatedAt: now,
     replies: [],
@@ -166,8 +150,7 @@ async function save(d: Draft): Promise<ExtComment> {
     page: d.page,
     url: d.url,
     ...(d.pageTitle ? { pageTitle: d.pageTitle } : {}),
-    project: pin ?? (await projectFor(d.url)),
-    ...(pin ? { manual: true } : {}),
+    ...(group ? { group } : {}),
   };
   await putComment(c);
   broadcast({ t: 'changed', page: c.page });
@@ -255,10 +238,9 @@ async function stopRec(): Promise<RecState | { error: string }> {
   if (!res?.clip) return { error: res?.error ?? '녹화된 내용이 없습니다.' };
   const tab = r.tabId != null ? await chrome.tabs.get(r.tabId).catch(() => null) : null;
   const url = tab?.url ?? '';
-  const name = (await user()) || '이름 없음';
-  const clip: Clip = { id: crypto.randomUUID(), ...res.clip, author: name, at: new Date().toISOString() };
+  const clip: Clip = { id: crypto.randomUUID(), ...res.clip, author: '', at: new Date().toISOString() };
   // 화면 전체 Comment 로 — 녹화 편집기(구간 → Comment)는 1단계
-  await save({ url, page: pageKey(url), pageTitle: tab?.title, author: name, title: '화면 녹화', body: '', clips: [clip] });
+  await save({ url, page: pageKey(url), pageTitle: tab?.title, title: '화면 녹화', body: '', clips: [clip] });
   return { on: false };
 }
 
@@ -270,6 +252,13 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
       return capture(sender.tab.windowId);
     case 'save':
       return save(m.draft);
+    case 'screen': {
+      // 화면 전체 Comment — 대상 없이(anchor 없음), 보이는 화면을 그대로 찍어 둔다 (박스 없음)
+      const tab = await chrome.tabs.get(m.tabId);
+      if (!tab.url || !/^https?:/.test(tab.url)) return { error: '웹 페이지가 아닙니다' };
+      const shot = await capture(tab.windowId).catch(() => null);
+      return save({ url: tab.url, page: pageKey(tab.url), pageTitle: tab.title?.trim().slice(0, 120) || undefined, ...(shot ? { shot } : {}), ...(m.title?.trim() ? { title: m.title.trim() } : {}), body: m.body.trim(), ...(m.group ? { group: m.group } : {}) });
+    }
     case 'list':
       return commentsOf(m.page);
     case 'remove': {
@@ -282,7 +271,7 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
       // 고친 것은 history 에 남긴다 (프로그램과 같다)
       const c = await getComment(m.id);
       if (!c) return null;
-      const by = (await user()) || c.author;
+      const by = c.author;
       const at = new Date().toISOString();
       const next: ExtComment = { ...c, history: [...c.history] };
       for (const f of ['title', 'body'] as const) {
@@ -302,7 +291,10 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
     case 'move': {
       const c = await getComment(m.id);
       if (!c) return null;
-      await putComment({ ...c, project: m.project, manual: true });
+      // 같은 링크의 그룹으로만
+      const g = m.group ? (await settings()).groups.find((x) => x.id === m.group && x.page === c.page) : undefined;
+      const { group: _g, ...rest } = c;
+      await putComment(g ? { ...rest, group: g.id } : rest);
       broadcast({ t: 'changed', page: c.page });
       return true;
     }
@@ -314,28 +306,22 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
       await disableSite(m.origin, m.tabId);
       broadcast({ t: 'changed' });
       return true;
-    case 'saveProject':
-      return saveProject(m.project);
-    case 'removeProject':
-      await removeProject(m.id);
+    case 'addGroup':
+      return addGroup(m.page, m.name, m.parent);
+    case 'renameGroup':
+      await renameGroup(m.id, m.name);
       return true;
-    case 'setPin':
-      await chrome.storage.local.set({ pin: m.project });
+    case 'removeGroup':
+      await removeGroup(m.id);
       return true;
-    case 'setNote':
-      await putNote({ ...m.note, updatedAt: new Date().toISOString() });
-      chrome.runtime.sendMessage({ t: 'note', page: m.note.page }).catch(() => {});
+    case 'setSig':
+      await chrome.storage.local.set({ sig: m.sig.trim().slice(0, 40) });
       return true;
     case 'blob':
       return dataUrl(m.sha);
     case 'count':
       if (sender.tab?.id != null && !(await recState()).on) await chrome.action.setBadgeText({ tabId: sender.tab.id, text: m.n ? String(m.n) : '' });
       if (sender.tab?.id != null) await chrome.action.setBadgeBackgroundColor({ color: '#f86517' });
-      return true;
-    case 'user':
-      return user();
-    case 'setUser':
-      await chrome.storage.local.set({ user: m.name.trim().slice(0, 40) });
       return true;
     case 'rec': {
       const tabId = m.tabId ?? sender.tab?.id ?? (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.id;
@@ -354,4 +340,4 @@ chrome.runtime.onMessage.addListener((m: ToWorker & { to?: string }, sender, rep
 });
 
 /* 테스트(스모크)가 service worker 에서 부른다 — 아이콘 · 단축키를 누를 수 없으므로 */
-Object.assign(self, { __terr: { enableSite, disableSite, toggleRec, sites, list: commentsOf, all: allComments, note: getNote, settings } });
+Object.assign(self, { __terr: { enableSite, disableSite, toggleRec, sites, list: commentsOf, all: allComments, note: getNote, settings, addGroup } });

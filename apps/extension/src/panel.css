@@ -1,11 +1,11 @@
 /* 사이드 패널 — 테라리움 styles.css 의 토큰. 패널 폭은 사용자가 끌어 바꾸므로 어느 폭에서도 줄이 넘치지 않게 */
 :root {
-  --accent: #F86517; --accent-hover: #F14D0D; --bg: #FFFFFF; --bg-2: #F5F5F4; --text: #1C1917; --text-2: #57534E; --border: #E7E5E4; --danger: #dc2626;
+  --accent: #F86517; --accent-hover: #F14D0D; --accent-soft: #FFF4EC; --bg: #FFFFFF; --bg-2: #F5F5F4; --text: #1C1917; --text-2: #57534E; --border: #E7E5E4; --danger: #dc2626;
   --font: "Pretendard Variable", Pretendard, "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #1C1917; --bg-2: #292524; --text: #FAFAF9; --text-2: #A8A29E; --border: #44403C; }
+  :root { --bg: #1C1917; --bg-2: #292524; --text: #FAFAF9; --text-2: #A8A29E; --border: #44403C; --accent-soft: #3a2418; }
 }
 * { box-sizing: border-box; min-width: 0; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.5 var(--font); }
@@ -15,35 +15,47 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.5 var(
 .btn { border: 1px solid var(--border); background: transparent; color: var(--text); border-radius: 8px; padding: 4px 10px; font: 600 12px/18px var(--font); cursor: pointer; white-space: nowrap; }
 .btn:hover { background: var(--bg-2); }
 .btn.small { padding: 2px 8px; font-size: 12px; }
+.btn.icon { border-color: transparent; padding: 0 6px; color: var(--text-2); }
 .btn.primary { background: var(--accent); border-color: transparent; color: #fff; }
 .btn.primary:hover { background: var(--accent-hover); }
 .btn.danger { color: var(--danger); }
 .btn.is-on { background: var(--text); color: var(--bg); border-color: transparent; }
 .btn.rec.is-on { background: var(--danger); color: #fff; }
+.btn:disabled { opacity: .45; cursor: default; }
 .field { width: 100%; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; padding: 5px 8px; outline: none; resize: vertical; }
 .field:focus { border-color: var(--accent); }
+.field:disabled { opacity: .5; }
 select.field { padding: 4px 6px; }
 .bar { display: flex; align-items: center; gap: 8px; padding: 6px 12px 0; }
-.bar.wrap { flex-wrap: wrap; }
 .box .bar { padding: 6px 0 0; }
 .box { margin: 8px 12px 0; padding: 4px 10px 10px; border: 1px solid var(--border); border-radius: 10px; }
 .lbl { flex: none; color: var(--text-2); font-size: 12px; font-weight: 600; }
-.page { flex: 1; color: var(--text-2); font-size: 12px; word-break: break-all; }
-.hint { color: var(--text-2); font-size: 12px; padding-top: 6px; word-break: break-all; }
-.editor { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; }
-.tabs { display: flex; gap: 4px; padding: 10px 12px 0; border-bottom: 1px solid var(--border); }
-.tab { border: 0; border-bottom: 2px solid transparent; background: none; color: var(--text-2); font: 600 12px/20px var(--font); padding: 4px 8px; cursor: pointer; }
-.tab.is-on { color: var(--text); border-bottom-color: var(--accent); }
-.note-box { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px 0; }
-.note-msg { padding: 6px 12px 0; color: var(--text-2); font-size: 12px; }
+.editor { display: flex; flex-direction: column; gap: 6px; }
+.editor .bar { padding: 0; }
+.editor.inline { margin: 8px 12px 0; padding: 8px; border: 1px solid var(--accent); border-radius: 10px; }
+.note-msg { padding: 6px 12px 0; color: var(--text-2); font-size: 12px; word-break: break-all; }
 .note-msg:empty { display: none; }
 .note-msg.is-err { color: var(--danger); }
-main { display: flex; flex-direction: column; gap: 8px; padding: 8px 12px 16px; }
-.group-head { margin-top: 6px; font-weight: 700; font-size: 12px; color: var(--text-2); word-break: break-all; }
-.group-note { white-space: pre-wrap; word-break: break-word; font-size: 12px; padding: 6px 8px; border-radius: 8px; background: var(--bg-2); }
-.card { border: 1px solid var(--border); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+.link { margin: 10px 12px 0; border: 1.5px solid var(--accent); border-radius: 12px; overflow: hidden; }
+.link .bar { padding: 8px 10px 0; }
+.link .editor.inline { margin: 8px 10px 0; }
+.link-head { padding: 8px 10px; background: var(--accent-soft); border-bottom: 1px solid var(--border); }
+.link-title { font-weight: 700; word-break: break-word; }
+.link-path { color: var(--text-2); font-size: 11px; word-break: break-all; }
+#memos:empty { display: none; }
+main { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 12px; }
+.group { border: 1px solid var(--border); border-radius: 10px; }
+.group-head { display: flex; align-items: center; gap: 4px; padding: 4px 6px; cursor: pointer; user-select: none; }
+.group-head .caret { width: 14px; color: var(--text-2); flex: none; }
+.group-head .name { font-weight: 700; font-size: 12px; word-break: break-word; }
+.group-head .count { color: var(--text-2); font-size: 11px; }
+.group-body { display: flex; flex-direction: column; gap: 8px; padding: 0 8px 8px; }
+.group.is-closed .group-body { display: none; }
+.name-in { padding: 2px 6px; font-size: 12px; }
+.card { border: 1px solid var(--border); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 6px; background: var(--bg); }
 .card-head { display: flex; gap: 8px; align-items: baseline; }
 .no { display: inline-flex; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; align-items: center; justify-content: center; background: var(--text); color: var(--bg); font-weight: 700; font-size: 12px; flex: none; }
+.tag { flex: none; font-size: 11px; color: var(--text-2); border: 1px solid var(--border); border-radius: 6px; padding: 0 5px; }
 .title { font-weight: 700; word-break: break-word; }
 .meta { color: var(--text-2); font-size: 12px; }
 .body { white-space: pre-wrap; word-break: break-word; }
@@ -53,4 +65,3 @@ main { display: flex; flex-direction: column; gap: 8px; padding: 8px 12px 16px; 
 .shot img { display: block; width: 100%; }
 .shot i { position: absolute; border: 2px solid var(--danger); border-radius: 2px; }
 video { display: block; width: 100%; border-radius: 8px; background: #000; }
-.empty { color: var(--text-2); padding: 16px 0; text-align: center; }

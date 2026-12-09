@@ -226,7 +226,6 @@ async function compose(target: Element, region?: Region): Promise<void> {
   host.style.visibility = '';
   showBox(selBox, r);
   const box = { x: r.left / innerWidth, y: r.top / innerHeight, w: r.width / innerWidth, h: r.height / innerHeight };
-  const defName = await send<string>({ t: 'user' }).catch(() => '');
 
   const p = el('div', 'pop');
   const body = el('div', 'pop-body');
@@ -235,17 +234,11 @@ async function compose(target: Element, region?: Region): Promise<void> {
   const text = el('textarea', 'field');
   text.rows = 4;
   text.placeholder = 'Comment';
-  const nameRow = el('label', 'name-row');
-  const name = el('input', 'field');
-  name.placeholder = '이름';
-  name.maxLength = 40;
-  name.value = defName ?? '';
-  nameRow.append(el('span', 'kbd', '이름'), name);
   const row = el('div', 'row');
   const ok = el('button', 'btn primary', '추가');
   const no = el('button', 'btn', '취소');
   row.append(el('span', 'grow'), no, ok);
-  body.append(title, text, nameRow, row);
+  body.append(title, text, row);
   p.append(body);
   placePop(p, r);
   pop = p;
@@ -254,13 +247,11 @@ async function compose(target: Element, region?: Region): Promise<void> {
   no.onclick = () => closePop();
   submit = async () => {
     if (!title.value.trim() && !text.value.trim()) return text.focus();
-    if (!name.value.trim()) return name.focus();
     const url = location.href;
     const draft: Draft = {
       url,
       page: pageKey(url),
       pageTitle: document.title.trim().slice(0, 120) || undefined,
-      author: name.value.trim(),
       anchor: { fp: fingerprint(target), ...(region ? { region } : {}), trail: trailOf(document), props: styleProps(target), page: url, html: snippetOf(target) },
       ...(shot ? { shot: { ...shot, box } } : {}),
       ...(title.value.trim() ? { title: title.value.trim() } : {}),
@@ -290,7 +281,7 @@ async function view(c: ExtComment, n: number): Promise<void> {
   head.append(el('span', '', `#${n}`), el('span', 'grow'), edit, del, x);
   const body = el('div', 'pop-body');
   if (c.title) body.append(el('h3', 'v-title', c.title));
-  body.append(el('div', 'v-meta', `${c.author} · ${when(c.createdAt)}`));
+  body.append(el('div', 'v-meta', [c.author, when(c.createdAt)].filter(Boolean).join(' · ')));
   if (c.body) body.append(el('div', 'v-body', c.body));
   p.append(head, body);
   placePop(p, r);
@@ -507,7 +498,7 @@ addEventListener('resize', schedule);
 function popState(): { fields: string[]; buttons: { text: string; x: number; y: number }[] } {
   if (!pop) return { fields: [], buttons: [] };
   const fields = Array.from(pop.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea'), (e) =>
-    e.classList.contains('title-in') ? 'title' : e.tagName === 'TEXTAREA' ? 'body' : `name:${e.value}`);
+    e.classList.contains('title-in') ? 'title' : e.tagName === 'TEXTAREA' ? 'body' : 'field');
   const buttons = Array.from(pop.querySelectorAll('button'), (e) => {
     const r = e.getBoundingClientRect();
     return { text: e.textContent ?? '', x: r.left + r.width / 2, y: r.top + r.height / 2 };

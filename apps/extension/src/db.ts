@@ -1,4 +1,4 @@
-/* 확장 저장소 — 확장 출처의 IndexedDB. Comment · 자유 노트 JSON 과 그림 · 영상(내용 해시로 한 번만)
+/* 확장 저장소 — 확장 출처의 IndexedDB. Comment · 예전 자유 노트 JSON 과 그림 · 영상(내용 해시로 한 번만)
  * service worker 와 사이드 패널이 같이 연다 (같은 출처) */
 import type { ExtComment, Note } from './shared';
 
@@ -7,16 +7,27 @@ let opening: Promise<IDBDatabase> | null = null;
 
 function open(): Promise<IDBDatabase> {
   opening ??= new Promise((ok, fail) => {
-    const r = indexedDB.open(NAME, 2);
+    const r = indexedDB.open(NAME, 3);
     r.onupgradeneeded = (e) => {
       const db = r.result;
       if (e.oldVersion < 1) {
         const c = db.createObjectStore('comments', { keyPath: 'id' });
         c.createIndex('page', 'page');
-        c.createIndex('project', 'project');
         db.createObjectStore('blobs', { keyPath: 'sha' });
       }
       if (e.oldVersion < 2) db.createObjectStore('notes', { keyPath: 'page' });
+      // 3 — 프로젝트를 걷는다. Comment 는 페이지(링크)별로 보이고, 그룹은 링크 안에서 다시 만든다
+      if (e.oldVersion >= 1 && e.oldVersion < 3) {
+        const c = r.transaction!.objectStore('comments');
+        if (c.indexNames.contains('project')) c.deleteIndex('project');
+        c.openCursor().onsuccess = (ev) => {
+          const cur = (ev.target as IDBRequest<IDBCursorWithValue | null>).result;
+          if (!cur) return;
+          const { project: _p, manual: _m, home: _h, ...rest } = cur.value as Record<string, unknown>;
+          cur.update(rest);
+          cur.continue();
+        };
+      }
     };
     r.onsuccess = () => ok(r.result);
     r.onerror = () => {
@@ -52,10 +63,6 @@ export async function deleteComment(id: string): Promise<void> {
 /** 그 페이지의 Comment — 단 차례대로 (번호 = 차례) */
 export async function commentsOf(page: string): Promise<ExtComment[]> {
   const list = await req((await store('comments', 'readonly')).index('page').getAll(page));
-  return (list as ExtComment[]).sort(byTime);
-}
-export async function commentsIn(project: string): Promise<ExtComment[]> {
-  const list = await req((await store('comments', 'readonly')).index('project').getAll(project));
   return (list as ExtComment[]).sort(byTime);
 }
 export async function allComments(): Promise<ExtComment[]> {
