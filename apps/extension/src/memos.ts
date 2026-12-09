@@ -1,0 +1,420 @@
+/// <reference types="chrome" />
+/* 메모 — 페이지마다 사용자가 만드는 여러 장의 마크다운 글 (테라리움 문서의 자유 노트 탭 = Screen.notes · moreNotes 와 같은 모양: id · title · body)
+ *   chrome.storage.local 'memos' = Record<페이지, Memo[]>. 페이지 = origin + pathname (shared.ts pageKey)
+ *   편집기는 테라리움 노트와 같은 CodeMirror 라이브 미리보기 — 커서가 있는 줄만 원문, 나머지 줄은 서식으로 보인다. 저장은 마크다운 글 그대로
+ *   예전 자유 노트(IndexedDB notes, 페이지마다 하나)는 migrateNotes() 가 한 번 "메모 1" 로 옮긴다 */
+import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
+import { EditorSelection, EditorState, type StateCommand } from '@codemirror/state';
+import { EditorView, keymap, placeholder } from '@codemirror/view';
+import { tags } from '@lezer/highlight';
+import { checkable, livePreview } from '@manna/ui/editor/livePreview';
+import { continueList, markdown } from '@manna/ui/editor/markdownLang';
+import { allNotes } from './db';
+
+export interface Memo {
+  id: string;
+  title: string;
+  /** 마크다운 */
+  body: string;
+  updatedAt: string;
+}
+
+const KEY = 'memos';
+const MIGRATED = 'memosMigrated';
+type Store = Record<string, Memo[]>;
+
+const newId = () => crypto.randomUUID().replace(/-/g, '').slice(0, 8);
+const now = () => new Date().toISOString();
+
+/* ── 저장 ─────────────────────────────────────────────────────────── */
+async function readAll(): Promise<Store> {
+  return ((await chrome.storage.local.get(KEY))[KEY] as Store | undefined) ?? {};
+}
+
+/** 읽고-고치고-쓰기를 한 줄로 — 빨리 이어진 저장이 서로를 덮지 않게 */
+let chain: Promise<unknown> = Promise.resolve();
+function change<T>(fn: (all: Store) => T): Promise<T> {
+  const run = chain.then(async () => {
+    const all = await readAll();
+    const out = fn(all);
+    for (const k of Object.keys(all)) if (!all[k]?.length) delete all[k];
+    await chrome.storage.local.set({ [KEY]: all });
+    return out;
+  });
+  chain = run.catch(() => {});
+  return run;
+}
+
+export async function memosOf(page: string): Promise<Memo[]> {
+  await chain;
+  return (await readAll())[page] ?? [];
+}
+
+/** 다음 기본 이름 — "메모 N" (겹치지 않게) */
+function nextTitle(list: Memo[]): string {
+  let n = list.length + 1;
+  while (list.some((m) => m.title === `메모 ${n}`)) n++;
+  return `메모 ${n}`;
+}
+
+export function addMemo(page: string, title?: string): Promise<Memo> {
+  return change((all) => {
+    const list = (all[page] ??= []);
+    const m: Memo = { id: newId(), title: title?.trim() || nextTitle(list), body: '', updatedAt: now() };
+    list.push(m);
+    return m;
+  });
+}
+
+export function saveMemo(page: string, id: string, patch: Partial<Pick<Memo, 'title' | 'body'>>): Promise<Memo | undefined> {
+  return change((all) => {
+    const m = all[page]?.find((x) => x.id === id);
+    if (!m) return undefined;
+    if (patch.title !== undefined && patch.title.trim()) m.title = patch.title.trim();
+    if (patch.body !== undefined) m.body = patch.body;
+    m.updatedAt = now();
+    return { ...m };
+  });
+}
+
+export function removeMemo(page: string, id: string): Promise<boolean> {
+  return change((all) => {
+    const list = all[page] ?? [];
+    const at = list.findIndex((x) => x.id === id);
+    if (at < 0) return false;
+    list.splice(at, 1);
+    return true;
+  });
+}
+
+/** 예전 자유 노트(IndexedDB 'terrarium' · 'notes', 페이지마다 하나) → 그 페이지의 "메모 1". 한 번만 (표시를 남긴다). 원래 노트는 지우지 않는다. 옮긴 개수를 돌려준다 */
+let migrating: Promise<number> | null = null;
+export function migrateNotes(): Promise<number> {
+  migrating ??= (async () => {
+    if ((await chrome.storage.local.get(MIGRATED))[MIGRATED]) return 0;
+    const notes = (await allNotes()).filter((n) => n.body.trim());
+    const n = await change((all) => {
+      let moved = 0;
+      for (const note of notes) {
+        const list = (all[note.page] ??= []);
+        if (list.some((m) => m.body === note.body)) continue;
+        list.unshift({ id: newId(), title: list.some((m) => m.title === '메모 1') ? nextTitle(list) : '메모 1', body: note.body, updatedAt: note.updatedAt || now() });
+        moved++;
+      }
+      return moved;
+    });
+    await chrome.storage.local.set({ [MIGRATED]: true });
+    return n;
+  })().finally(() => {
+    migrating = null;
+  });
+  return migrating;
+}
+
+/* ── 편집기 — 테라리움 MarkdownEditor 와 같은 확장 묶음 ─────────────── */
+const highlight = HighlightStyle.define([
+  { tag: tags.strong, fontWeight: '700' },
+  { tag: tags.emphasis, fontStyle: 'italic' },
+  { tag: tags.strikethrough, textDecoration: 'line-through' },
+  { tag: tags.monospace, fontFamily: 'ui-monospace, "Cascadia Mono", Consolas, monospace', fontSize: '0.92em', backgroundColor: 'var(--bg-2, #F5F5F4)', borderRadius: '4px' },
+  { tag: tags.link, color: 'var(--accent, #F86517)', textDecoration: 'underline' },
+  { tag: tags.url, color: 'var(--text-2, #57534E)' },
+  { tag: tags.heading, fontWeight: '700' },
+  { tag: tags.quote, color: 'var(--text-2, #57534E)' },
+  { tag: [tags.processingInstruction, tags.contentSeparator], color: 'var(--text-2, #57534E)' },
+]);
+
+/** 선택 영역을 기호로 감싸거나 푼다 (Ctrl+B 굵게, Ctrl+I 기울임) */
+function wrap(mark: string): StateCommand {
+  return ({ state, dispatch }) => {
+    const tr = state.changeByRange((r) => {
+      const n = mark.length;
+      if (state.sliceDoc(r.from - n, r.from) === mark && state.sliceDoc(r.to, r.to + n) === mark) {
+        return { changes: [{ from: r.from - n, to: r.from }, { from: r.to, to: r.to + n }], range: EditorSelection.range(r.from - n, r.to - n) };
+      }
+      return { changes: { from: r.from, to: r.to, insert: mark + state.sliceDoc(r.from, r.to) + mark }, range: EditorSelection.range(r.from + n, r.to + n) };
+    });
+    dispatch(state.update(tr, { userEvent: 'input.format' }));
+    return true;
+  };
+}
+
+/* ── 그리기 ───────────────────────────────────────────────────────── */
+const CSS = `
+.memo { display: flex; flex-direction: column; gap: 6px; }
+.memo-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.memo-tab { display: inline-flex; align-items: center; max-width: 100%; border: 1px solid var(--border, #E7E5E4); border-radius: 8px; background: transparent; }
+.memo-tab.is-on { border-color: var(--accent, #F86517); }
+.memo-name { border: 0; background: none; color: var(--text-2, #57534E); font-family: inherit; font-size: 12px; font-weight: 600; line-height: 18px; padding: 2px 8px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
+.memo-tab.is-on .memo-name { color: var(--text, #1C1917); padding-right: 2px; }
+.memo-x { border: 0; background: none; color: var(--text-2, #57534E); font: inherit; font-size: 13px; line-height: 18px; padding: 2px 6px 2px 2px; cursor: pointer; }
+.memo-x:hover { color: var(--danger, #dc2626); }
+.memo-input { width: 120px; border: 0; outline: none; background: transparent; color: var(--text, #1C1917); font-family: inherit; font-size: 12px; font-weight: 600; line-height: 18px; padding: 2px 8px; }
+.memo-add { border: 1px solid var(--border, #E7E5E4); border-radius: 8px; background: transparent; color: var(--text-2, #57534E); font-family: inherit; font-size: 13px; line-height: 18px; width: 26px; padding: 2px 0; cursor: pointer; }
+.memo-add:hover, .memo-name:hover { color: var(--text, #1C1917); }
+.memo-editor { border: 1px solid var(--border, #E7E5E4); border-radius: 8px; background: var(--bg, #FFFFFF); }
+.memo-editor:focus-within { border-color: var(--accent, #F86517); }
+.memo-editor .cm-editor { background: transparent; color: var(--text, #1C1917); font-size: 13px; }
+.memo-editor .cm-editor.cm-focused { outline: none; }
+.memo-editor .cm-scroller { font-family: inherit; line-height: 20px; max-height: 50vh; overflow: auto; }
+.memo-editor .cm-content { padding: 6px 0; min-height: 92px; caret-color: var(--accent, #F86517); }
+.memo-editor .cm-line { padding: 0 8px; }
+.memo-editor .cm-placeholder { color: var(--text-2, #57534E); }
+.memo-editor .cm-cursor { border-left-color: var(--accent, #F86517); }
+.memo-editor .cm-h { font-weight: 700; }
+.memo-editor .cm-h1 { font-size: 18px; line-height: 26px; }
+.memo-editor .cm-h2 { font-size: 16px; line-height: 24px; }
+.memo-editor .cm-h3 { font-size: 14px; line-height: 22px; }
+.memo-editor .cm-quote { border-left: 3px solid var(--border, #E7E5E4); color: var(--text-2, #57534E); }
+.memo-editor .cm-codeblock { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; background: var(--bg-2, #F5F5F4); }
+.memo-editor .cm-fence { line-height: 8px; font-size: 1px; }
+.memo-editor .cm-bullet { color: var(--text-2, #57534E); display: inline-block; width: 1em; }
+.memo-editor .cm-task { margin: 0 6px 0 0; vertical-align: -2px; accent-color: var(--accent, #F86517); cursor: pointer; }
+.memo-editor .cm-done { color: var(--text-2, #57534E); text-decoration: line-through; }
+.memo-editor .cm-hr { display: inline-block; width: 100%; height: 1px; vertical-align: middle; background: var(--border, #E7E5E4); }
+`;
+let styled = false;
+function style(): void {
+  if (styled) return;
+  styled = true;
+  const s = document.createElement('style');
+  s.dataset.memo = '';
+  s.textContent = CSS;
+  document.head.append(s);
+}
+
+interface Mounted {
+  host: HTMLElement;
+  page: string;
+  list: Memo[];
+  cur: string | null;
+  renaming: string | null;
+  view: EditorView | null;
+  timer: number;
+  /** 아직 저장하지 않은 본문 */
+  pending: { page: string; id: string; body: string } | null;
+}
+const mounted = new Map<HTMLElement, Mounted>();
+/** 페이지마다 마지막에 고른 메모 */
+const lastPick = new Map<string, string>();
+
+function flush(m: Mounted): void {
+  clearTimeout(m.timer);
+  const p = m.pending;
+  m.pending = null;
+  if (p) void saveMemo(p.page, p.id, { body: p.body });
+}
+
+const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text = ''): HTMLElementTagNameMap[K] => {
+  const e = document.createElement(tag);
+  e.className = cls;
+  if (text) e.textContent = text;
+  return e;
+};
+
+function destroyEditor(m: Mounted): void {
+  flush(m);
+  const v = m.view;
+  m.view = null;
+  if (!v) return;
+  if (v.contentDOM.contains(document.activeElement)) v.contentDOM.blur();
+  v.destroy();
+}
+
+function editor(m: Mounted, memo: Memo): HTMLElement {
+  const box = el('div', 'memo-editor');
+  const page = m.page;
+  const id = memo.id;
+  m.view = new EditorView({
+    parent: box,
+    state: EditorState.create({
+      doc: memo.body,
+      extensions: [
+        history(),
+        keymap.of([{ key: 'Mod-b', run: wrap('**') }, { key: 'Mod-i', run: wrap('*') }, { key: 'Enter', run: continueList }, ...historyKeymap, ...defaultKeymap]),
+        markdown(),
+        syntaxHighlighting(highlight),
+        livePreview,
+        checkable.of(true),
+        EditorView.lineWrapping,
+        placeholder('메모'),
+        EditorView.contentAttributes.of({ 'aria-label': memo.title }),
+        EditorView.updateListener.of((u) => {
+          if (!u.docChanged) return;
+          const body = u.state.doc.toString();
+          const x = m.list.find((y) => y.id === id);
+          if (x) x.body = body;
+          m.pending = { page, id, body };
+          // 체크박스는 바로, 타이핑은 잠깐 모아서
+          if (u.transactions.some((t) => t.isUserEvent('input.check'))) return flush(m);
+          clearTimeout(m.timer);
+          m.timer = setTimeout(() => flush(m), 500) as unknown as number;
+        }),
+        EditorView.domEventHandlers({ blur: () => flush(m) }),
+      ],
+    }),
+  });
+  return box;
+}
+
+function xButton(m: Mounted, memo: Memo): HTMLButtonElement {
+  const x = el('button', 'memo-x', '×');
+  x.type = 'button';
+  x.setAttribute('aria-label', '지우기');
+  x.onclick = async () => {
+    if (!confirm(`"${memo.title}" 메모를 지울까요?`)) return;
+    if (m.pending?.id === memo.id) {
+      clearTimeout(m.timer);
+      m.pending = null;
+    }
+    const at = m.list.findIndex((y) => y.id === memo.id);
+    m.list = m.list.filter((y) => y.id !== memo.id);
+    m.cur = m.list[Math.min(at, m.list.length - 1)]?.id ?? null;
+    if (m.cur) lastPick.set(m.page, m.cur);
+    draw(m);
+    await removeMemo(m.page, memo.id);
+  };
+  return x;
+}
+
+function draw(m: Mounted): void {
+  destroyEditor(m);
+  const root = el('div', 'memo');
+  const row = el('div', 'memo-tabs');
+  row.setAttribute('role', 'tablist');
+  for (const memo of m.list) {
+    const on = memo.id === m.cur;
+    const tab = el('div', `memo-tab${on ? ' is-on' : ''}`);
+    tab.dataset.id = memo.id;
+    if (m.renaming === memo.id) {
+      const input = el('input', 'memo-input');
+      input.value = memo.title;
+      input.maxLength = 40;
+      input.setAttribute('aria-label', '이름');
+      let done = false;
+      const finish = (save: boolean) => {
+        if (done) return;
+        done = true;
+        m.renaming = null;
+        const v = input.value.trim();
+        if (save && v && v !== memo.title) {
+          memo.title = v;
+          void saveMemo(m.page, memo.id, { title: v });
+        }
+        draw(m);
+      };
+      input.onkeydown = (e) => {
+        if (e.key === 'Enter') finish(true);
+        else if (e.key === 'Escape') {
+          e.stopPropagation();
+          finish(false);
+        }
+      };
+      input.onblur = () => finish(true);
+      tab.append(input);
+      requestAnimationFrame(() => {
+        input.focus();
+        input.select();
+      });
+    } else {
+      const name = el('button', 'memo-name', memo.title);
+      name.type = 'button';
+      name.setAttribute('role', 'tab');
+      name.setAttribute('aria-selected', String(on));
+      name.onclick = () => select(m, memo.id);
+      name.ondblclick = () => {
+        select(m, memo.id);
+        m.renaming = memo.id;
+        draw(m);
+      };
+      tab.append(name);
+      if (on) tab.append(xButton(m, memo));
+    }
+    row.append(tab);
+  }
+  const add = el('button', 'memo-add', '+');
+  add.type = 'button';
+  add.setAttribute('aria-label', '메모 추가');
+  add.onclick = async () => {
+    flush(m);
+    const memo = await addMemo(m.page);
+    if (mounted.get(m.host) !== m) return;
+    m.list.push(memo);
+    m.cur = memo.id;
+    lastPick.set(m.page, memo.id);
+    draw(m);
+    m.view?.focus();
+  };
+  row.append(add);
+  root.append(row);
+  const memo = m.list.find((x) => x.id === m.cur);
+  if (memo) root.append(editor(m, memo));
+  m.host.replaceChildren(root);
+}
+
+/** 탭 고르기 — 탭 줄은 그대로 두고 표시 · 편집기만 바꾼다 (두 번 누르기가 같은 단추에 닿게) */
+function select(m: Mounted, id: string): void {
+  if (m.cur === id) return;
+  const memo = m.list.find((x) => x.id === id);
+  const root = m.host.querySelector<HTMLElement>(':scope > .memo');
+  if (!memo || !root) return;
+  destroyEditor(m);
+  m.cur = id;
+  lastPick.set(m.page, id);
+  for (const tab of root.querySelectorAll<HTMLElement>('.memo-tab')) {
+    const on = tab.dataset.id === id;
+    tab.classList.toggle('is-on', on);
+    tab.querySelector('.memo-name')?.setAttribute('aria-selected', String(on));
+    tab.querySelector('.memo-x')?.remove();
+    if (on) tab.append(xButton(m, memo));
+  }
+  root.querySelector('.memo-editor')?.remove();
+  root.append(editor(m, memo));
+}
+
+const same = (a: Memo[], b: Memo[]) => a.length === b.length && a.every((x, i) => x.id === b[i]!.id && x.title === b[i]!.title && x.body === b[i]!.body);
+
+/** 다른 곳(다른 창의 패널)에서 바뀌면 — 고치는 중이 아닐 때만 다시 그린다 */
+let listening = false;
+function listen(): void {
+  if (listening) return;
+  listening = true;
+  chrome.storage.onChanged.addListener((ch, area) => {
+    if (area !== 'local' || !ch[KEY]) return;
+    const all = (ch[KEY].newValue as Store | undefined) ?? {};
+    for (const m of [...mounted.values()]) {
+      if (!m.host.isConnected) {
+        destroyEditor(m);
+        mounted.delete(m.host);
+        continue;
+      }
+      const list = all[m.page] ?? [];
+      if (m.pending || m.renaming || m.host.contains(document.activeElement) || same(list, m.list)) continue;
+      m.list = list.map((x) => ({ ...x }));
+      if (!m.list.some((x) => x.id === m.cur)) m.cur = m.list[0]?.id ?? null;
+      draw(m);
+    }
+  });
+}
+
+/** host 안에 그 페이지의 메모 탭 줄과 편집기를 그린다. 같은 host 에 다른 페이지로 다시 부르면 그 페이지로 바뀐다 */
+export function mountMemos(host: HTMLElement, page: string): void {
+  style();
+  listen();
+  const old = mounted.get(host);
+  if (old?.page === page && host.firstChild) return;
+  if (old) destroyEditor(old);
+  const m: Mounted = { host, page, list: [], cur: null, renaming: null, view: null, timer: 0, pending: null };
+  mounted.set(host, m);
+  host.replaceChildren();
+  void (async () => {
+    await migrateNotes().catch(() => 0);
+    const list = await memosOf(page);
+    if (mounted.get(host) !== m) return;
+    m.list = list.map((x) => ({ ...x }));
+    const last = lastPick.get(page);
+    m.cur = m.list.some((x) => x.id === last) ? last! : (m.list[0]?.id ?? null);
+    draw(m);
+  })();
+}
