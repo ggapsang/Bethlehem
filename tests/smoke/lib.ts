@@ -1,6 +1,7 @@
 /* 스모크 테스트 공용 — 문서(브라우저)와 작성 프로그램(Electron)을 띄우고 화면을 다루는 도구 */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { createHash, generateKeyPairSync } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -205,6 +206,45 @@ export async function closeBrowser(): Promise<void> {
   await (await b)?.close();
 }
 
+/* ── 크롬 확장 ──────────────────────────────────────────────────── */
+export const EXT = resolve('out/extension');
+export interface ExtCtx {
+  ctx: BrowserContext;
+  sw: import('playwright-core').Worker;
+  id: string;
+}
+/** 확장을 올린 크롬 — 정식 크롬은 --load-extension 을 받지 않아 CDP(Extensions.loadUnpacked)로 올린다.
+ *  사이트 권한은 묻는 창을 누를 수 없으니 테스트 사본의 manifest 에 넣어 둔다 (실제 확장은 켜는 사이트만 묻는다) */
+export async function launchExt(): Promise<ExtCtx> {
+  const dir = tempDir('ext');
+  cpSync(EXT, dir, { recursive: true });
+  const mf = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
+  mf.host_permissions = ['<all_urls>'];
+  // 확장 id 를 미리 알게 key 를 넣는다 — id = 공개키 SHA-256 앞 32자를 a~p 로
+  const der = generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey.export({ type: 'spki', format: 'der' });
+  mf.key = der.toString('base64');
+  const want = [...createHash('sha256').update(der).digest('hex').slice(0, 32)].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join('');
+  writeFileSync(join(dir, 'manifest.json'), JSON.stringify(mf));
+  const ctx = await chromium.launchPersistentContext(tempDir('extud'), {
+    executablePath: CHROME,
+    headless: true,
+    viewport: { width: 1600, height: 960 },
+    args: [
+      '--enable-unsafe-extension-debugging',
+      // 탭 녹화는 사용자가 단축키 · 아이콘으로 부른 탭만 된다 — 테스트는 누를 수 없으니 크롬의 테스트용 허용 목록으로
+      `--allowlisted-extension-id=${want}`,
+    ],
+    ignoreDefaultArgs: ['--disable-extensions'],
+  });
+  running.getStore()?.cleanup.push(() => ctx.close());
+  ctx.setDefaultTimeout(8000);
+  const s = await ctx.browser()!.newBrowserCDPSession();
+  const { id } = (await s.send('Extensions.loadUnpacked' as never, { path: dir } as never)) as { id: string };
+  if (id !== want) throw new Error(`확장 id 가 예상과 다르다: ${id} ≠ ${want}`);
+  const sw = ctx.serviceWorkers().find((w) => w.url().includes(id)) ?? (await ctx.waitForEvent('serviceworker', (w) => w.url().includes(id)));
+  return { ctx, sw, id };
+}
+
 /* ── 작성 프로그램(Electron) ─────────────────────────────────────── */
 export interface AppCtx {
   app: ElectronApplication;
@@ -276,11 +316,13 @@ export async function openScreen(p: Page, id: string) {
 export interface Spec {
   name: string;
   /** 'doc' 은 구운 문서를 브라우저로, 'app' 은 작성 프로그램 */
-  kind: 'doc' | 'app';
+  kind: 'doc' | 'app' | 'ext';
   /** 이 파일들이 바뀌면 돈다 (저장소 기준 경로) */
   files: RegExp[];
   /** 네트워크(테스트 사이트)가 필요한가 */
   net?: boolean;
+  /** 네트워크가 필요할 때 살아 있는지 볼 주소 — 없으면 테스트 사이트(SITE) */
+  site?: string;
   /** 혼자 돌아야 하는가 — 창을 앞으로 가져와야 하는 것(전체화면), 부하에 민감한 것(화면 공유 녹화). 함께 도는 묶음이 끝난 뒤에 */
   serial?: boolean;
   run(): Promise<void>;

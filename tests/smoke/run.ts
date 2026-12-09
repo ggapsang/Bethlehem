@@ -19,9 +19,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { join } from 'node:path';
 import { appSpecs } from './app.spec';
 import { docSpecs } from './doc.spec';
+import { extSpecs } from './ext.spec';
 import { OUT, SITE, closeBrowser, inSpec, results, type Spec } from './lib';
 
-const all: Spec[] = [...docSpecs, ...appSpecs];
+const all: Spec[] = [...docSpecs, ...appSpecs, ...extSpecs];
 const args = process.argv.slice(2);
 
 function changedFiles(): string[] {
@@ -77,12 +78,14 @@ async function main() {
   // 필요한 것만, 바뀐 게 있을 때만 빌드 — 문서 스모크는 구운 문서, 프로그램 스모크는 앱 빌드
   const needApp = specs.some((s) => s.kind === 'app');
   const needDoc = specs.some((s) => s.kind === 'doc');
+  const needExt = specs.some((s) => s.kind === 'ext');
   const sh = (c: string) => execSync(c, { stdio: 'inherit' });
   const tb = Date.now();
   const code = stamp(['apps', 'packages', 'scripts', 'package.json', 'electron.vite.config.ts', 'tsconfig.json']);
   // 앱 빌드는 문서 런타임(out/manna)도 함께 만든다
   if (needApp) cached('app', code, existsSync('out/main'), () => sh('npm run build --silent'), ['manna']);
   else cached('manna', code, existsSync('out/manna'), () => sh('npm run build:manna --silent'));
+  if (needExt) cached('ext', code, existsSync('out/extension/manifest.json'), () => sh('npm run build:ext --silent'));
   if (needDoc) {
     cached('bake', code + stamp(['example/proto']), existsSync('out/e2e/proto.terr.html'), () =>
       sh('npx tsx scripts/bake.ts example/proto out/e2e/proto.terr.html --entry "index - old.html,index.html" > ' + (process.platform === 'win32' ? 'NUL' : '/dev/null')));
@@ -91,13 +94,13 @@ async function main() {
 
   // 테스트 사이트가 필요한 것 — 사이트가 응답하지 않으면 기다리다 실패하지 말고 이유를 밝히고 건너뛴다
   const skipped: { spec: string; why: string }[] = [];
-  if (specs.some((s) => s.net)) {
-    const down = await fetch(SITE, { signal: AbortSignal.timeout(10000) })
+  for (const site of new Set(specs.filter((s) => s.net).map((s) => s.site ?? SITE))) {
+    const down = await fetch(site, { signal: AbortSignal.timeout(10000) })
       .then((r) => (r.ok ? null : `HTTP ${r.status}`))
       .catch((e: Error) => e.name === 'TimeoutError' ? '10초 안에 응답 없음' : e.message);
     if (down) {
-      for (const s of specs.filter((x) => x.net)) skipped.push({ spec: s.name, why: `테스트 사이트 ${SITE} — ${down}` });
-      specs = specs.filter((x) => !x.net);
+      for (const s of specs.filter((x) => x.net && (x.site ?? SITE) === site)) skipped.push({ spec: s.name, why: `테스트 사이트 ${site} — ${down}` });
+      specs = specs.filter((x) => !x.net || (x.site ?? SITE) !== site);
     }
   }
 

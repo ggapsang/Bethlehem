@@ -18,10 +18,12 @@
     "test:e2e": "npm run bake -- example/proto out/e2e/proto.terr.html --entry \"index - old.html,index.html\" && tsx tests/e2e.ts",
     "test:e2e:app": "npm run build --silent && tsx tests/e2e-bethlehem.ts",
     "build:agent": "vite build -c packages/manna/vite.agent.config.ts --logLevel warn && vite build -c packages/manna/vite.boot.config.ts --logLevel warn",
-    "dist": "npm run build --silent && tsx scripts/package-app.ts"
+    "dist": "npm run build --silent && tsx scripts/package-app.ts",
+    "build:ext": "tsx scripts/build-extension.ts"
   },
   "devDependencies": {
     "@preact/preset-vite": "^2.10.6",
+    "@types/chrome": "^0.3.10",
     "@types/node": "^26.6.3",
     "electron": "^44.5.1",
     "electron-builder": "^26.0.12",

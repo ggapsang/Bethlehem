@@ -1,0 +1,508 @@
+/// <reference types="chrome" />
+/* 테라리움 확장 — 페이지 위 (content script, 격리된 세계)
+ *
+ * 테라리움을 켠 사이트에만 들어간다. 하는 일:
+ *   - 고르기: Alt+클릭 = 요소, Alt+드래그 = 영역. 피커를 켜면(Alt+Shift+C) Alt 없이. 고르는 동안 사이트는 클릭을 받지 않는다
+ *   - 고르면 보이는 영역을 찍고(service worker 의 captureVisibleTab), 대상 옆 작성 창 → 저장
+ *   - 마커: 지문(core/fingerprint)으로 요소를 다시 찾아 붙인다 — 새로고침 · 다시 방문해도
+ *   - 녹화 중: 마커 · 창을 숨기고 커서 · 클릭 · 키를 그린다(탭 녹화에 함께 찍힌다)
+ * 그리는 것은 모두 닫힌 shadow root 안 — 사이트 CSS 와 섞이지 않는다.
+ */
+import { fingerprint, resolve, stillMatches, styleProps, trailOf, type Region } from '@core';
+import css from './content.css?inline';
+import { pageKey, type Draft, type ExtComment, type ToContent, type ToWorker } from './shared';
+
+type Self = { off(): void };
+const w = window as unknown as { __terrExt?: Self };
+// 확장을 다시 불러오면 다시 들어온다 — 앞의 것은 거두고 새로
+w.__terrExt?.off();
+
+const send = <T = unknown>(m: ToWorker): Promise<T> => chrome.runtime.sendMessage(m);
+const alive = () => {
+  try {
+    return !!chrome.runtime?.id;
+  } catch {
+    return false;
+  }
+};
+
+/* ── 오버레이 ─────────────────────────────────────────────────────── */
+const host = document.createElement('terrarium-ext');
+host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none;display:block';
+const root = host.attachShadow({ mode: 'closed' });
+root.innerHTML = `<style>${css}</style><div class="layer"><div class="box hover"></div><div class="box drag"></div><div class="box sel"></div><div class="marks"></div><div class="hint">고르는 중 · 클릭은 요소 · 드래그는 영역 · Esc 그만</div></div>`;
+const layer = root.querySelector('.layer') as HTMLElement;
+const hoverBox = root.querySelector('.box.hover') as HTMLElement;
+const dragBox = root.querySelector('.box.drag') as HTMLElement;
+const selBox = root.querySelector('.box.sel') as HTMLElement;
+const marks = root.querySelector('.marks') as HTMLElement;
+const hint = root.querySelector('.hint') as HTMLElement;
+document.documentElement.append(host);
+
+const isOurs = (e: Event) => e.composedPath().includes(host);
+const showBox = (b: HTMLElement, r: DOMRect | null) => {
+  if (!r || (!r.width && !r.height)) return void (b.style.display = 'none');
+  Object.assign(b.style, { display: 'block', transform: `translate(${r.left}px, ${r.top}px)`, width: `${r.width}px`, height: `${r.height}px` });
+};
+const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text) e.textContent = text;
+  return e;
+};
+const nextPaint = () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+
+/* ── 요소 · 영역 ──────────────────────────────────────────────────── */
+/** 그 점의 요소 — 문서 끝(html)이면 body. shadow DOM 은 호스트 요소째(0단계) */
+function at(x: number, y: number): Element {
+  const e = document.elementFromPoint(x, y);
+  if (!e || e === host) return document.body;
+  return e === document.documentElement ? document.body : e;
+}
+/** 드래그 박스를 모두 품는 가장 깊은 요소 */
+function containerFor(r: DOMRect): Element {
+  let e: Element | null = at(r.left + r.width / 2, r.top + r.height / 2);
+  while (e && e !== document.body) {
+    const b = e.getBoundingClientRect();
+    if (b.left <= r.left + 1 && b.top <= r.top + 1 && b.right >= r.right - 1 && b.bottom >= r.bottom - 1) break;
+    e = e.parentElement;
+  }
+  return e ?? document.body;
+}
+function targetRect(e: Element, region?: Region): DOMRect {
+  const b = e.getBoundingClientRect();
+  if (!region) return b;
+  return new DOMRect(b.left + region.x * b.width, b.top + region.y * b.height, region.w * b.width, region.h * b.height);
+}
+/** 대상의 HTML 조각 — 작으면 그대로, 크면 여는 태그 + 글자 일부 (에이전트와 같다) */
+function snippetOf(e: Element): string {
+  const full = e.outerHTML;
+  if (full.length <= 700) return full;
+  const open = full.slice(0, full.indexOf('>') + 1).slice(0, 400);
+  const txt = (e.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  return `${open} … (자식 ${e.children.length}개${txt ? `, 글자: ${txt}` : ''}) … </${e.tagName.toLowerCase()}>`;
+}
+
+/* ── 고르기 ───────────────────────────────────────────────────────── */
+let picker = false; // 피커를 켰다 — Alt 없이 고른다
+let gesture: { x: number; y: number; drag: boolean } | null = null;
+let swallow = 0; // 고르기 뒤 따라오는 click · contextmenu 를 사이트에 넘기지 않는다 (시각)
+let altUsed = false; // Alt 로 골랐다 — Alt 를 뗄 때 크롬 메뉴로 포커스가 가지 않게
+let composing = false;
+
+function setPicker(on: boolean): void {
+  picker = on;
+  hint.style.display = on ? 'block' : 'none';
+  if (!on) showBox(hoverBox, null);
+}
+
+const block = (e: Event) => {
+  e.preventDefault();
+  e.stopImmediatePropagation();
+};
+
+function onDown(e: PointerEvent): void {
+  if (isOurs(e) || e.button !== 0 || !(e.altKey || picker) || rec) return;
+  block(e);
+  if (e.altKey) altUsed = true;
+  closePop();
+  gesture = { x: e.clientX, y: e.clientY, drag: false };
+}
+function onMove(e: PointerEvent): void {
+  if (rec) return;
+  if (gesture) {
+    block(e);
+    const dx = e.clientX - gesture.x;
+    const dy = e.clientY - gesture.y;
+    if (!gesture.drag && Math.hypot(dx, dy) > 6) gesture.drag = true;
+    if (gesture.drag) {
+      showBox(hoverBox, null);
+      showBox(dragBox, new DOMRect(Math.min(e.clientX, gesture.x), Math.min(e.clientY, gesture.y), Math.abs(dx), Math.abs(dy)));
+    }
+    return;
+  }
+  if ((e.altKey || picker) && !composing && !isOurs(e)) showBox(hoverBox, at(e.clientX, e.clientY).getBoundingClientRect());
+  else showBox(hoverBox, null);
+}
+function onUp(e: PointerEvent): void {
+  if (!gesture) return;
+  block(e);
+  const g = gesture;
+  gesture = null;
+  swallow = performance.now();
+  showBox(dragBox, null);
+  showBox(hoverBox, null);
+  if (g.drag) {
+    const r = new DOMRect(Math.min(e.clientX, g.x), Math.min(e.clientY, g.y), Math.abs(e.clientX - g.x), Math.abs(e.clientY - g.y));
+    const target = containerFor(r);
+    const b = target.getBoundingClientRect();
+    const region = b.width && b.height ? { x: (r.left - b.left) / b.width, y: (r.top - b.top) / b.height, w: r.width / b.width, h: r.height / b.height } : undefined;
+    void compose(target, region);
+  } else void compose(at(g.x, g.y));
+}
+/** 고르기에 딸린 마우스 이벤트는 사이트로 보내지 않는다 (Alt+클릭 링크 내려받기 · 사이트의 클릭 동작) */
+function onMouse(e: MouseEvent): void {
+  if (isOurs(e)) return;
+  if (gesture || performance.now() - swallow < 400) block(e);
+}
+
+function onKey(e: KeyboardEvent): void {
+  if (isOurs(e)) {
+    // 작성 창에서 친 키는 사이트 단축키(WASD 등)로 가지 않게 — 글자 입력(기본 동작)은 그대로 된다
+    e.stopImmediatePropagation();
+    if (e.type !== 'keydown') return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closePop();
+    } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      submit?.();
+    }
+    return;
+  }
+  if (e.type === 'keyup' && e.key === 'Alt' && altUsed) {
+    altUsed = false;
+    e.preventDefault();
+    return;
+  }
+  if (e.type === 'keydown' && e.key === 'Escape' && (picker || pop)) {
+    block(e);
+    setPicker(false);
+    closePop();
+  }
+  if (e.type === 'keyup' && e.key === 'Alt' && !picker && !gesture) showBox(hoverBox, null);
+}
+
+/* ── 작성 창 · 보기 창 ────────────────────────────────────────────── */
+let pop: HTMLElement | null = null;
+let submit: (() => void) | null = null;
+let selected: string | null = null;
+
+function closePop(): void {
+  pop?.remove();
+  pop = null;
+  submit = null;
+  composing = false;
+  showBox(selBox, null);
+  if (selected) {
+    selected = null;
+    place();
+  }
+}
+
+/** 대상 옆에 — 오른쪽이 모자라면 왼쪽, 화면 밖으로 나가지 않게 */
+function placePop(p: HTMLElement, r: DOMRect): void {
+  layer.append(p);
+  const pw = p.offsetWidth;
+  const ph = p.offsetHeight;
+  let x = r.right + 12;
+  if (x + pw > innerWidth - 8) x = r.left - pw - 12;
+  if (x < 8) x = Math.min(innerWidth - pw - 8, Math.max(8, r.left));
+  const y = Math.min(innerHeight - ph - 8, Math.max(8, r.top));
+  Object.assign(p.style, { left: `${x}px`, top: `${y}px` });
+}
+
+async function compose(target: Element, region?: Region): Promise<void> {
+  setPicker(false);
+  closePop();
+  composing = true;
+  const r = targetRect(target, region);
+  // 찍는 동안 오버레이는 숨긴다 — 그림에 고르기 박스 · 마커가 들어가지 않게
+  host.style.visibility = 'hidden';
+  await nextPaint();
+  const shot = await send<{ sha: string; w: number; h: number } | null>({ t: 'capture' }).catch(() => null);
+  host.style.visibility = '';
+  showBox(selBox, r);
+  const box = { x: r.left / innerWidth, y: r.top / innerHeight, w: r.width / innerWidth, h: r.height / innerHeight };
+  const needName = !(await send<string>({ t: 'user' }).catch(() => ''));
+
+  const p = el('div', 'pop');
+  const body = el('div', 'pop-body');
+  const name = el('input', 'field');
+  name.placeholder = '내 이름 (예: 홍길동)';
+  name.maxLength = 40;
+  const title = el('input', 'field title-in');
+  title.placeholder = '제목 (없어도 됩니다)';
+  const text = el('textarea', 'field');
+  text.rows = 4;
+  text.placeholder = 'Comment';
+  const row = el('div', 'row');
+  const ok = el('button', 'btn primary', '추가');
+  const no = el('button', 'btn', '취소');
+  row.append(el('span', 'kbd grow', 'Ctrl+Enter 추가 · Esc 취소'), no, ok);
+  if (needName) body.append(name);
+  body.append(title, text, row);
+  p.append(body);
+  placePop(p, r);
+  pop = p;
+  (needName ? name : title).focus();
+
+  no.onclick = () => closePop();
+  submit = async () => {
+    if (!title.value.trim() && !text.value.trim()) return text.focus();
+    if (needName) {
+      if (!name.value.trim()) return name.focus();
+      await send({ t: 'setUser', name: name.value });
+    }
+    const url = location.href;
+    const draft: Draft = {
+      url,
+      page: pageKey(url),
+      anchor: { fp: fingerprint(target), ...(region ? { region } : {}), trail: trailOf(document), props: styleProps(target), page: url, html: snippetOf(target) },
+      ...(shot ? { shot: { ...shot, box } } : {}),
+      ...(title.value.trim() ? { title: title.value.trim() } : {}),
+      body: text.value.trim(),
+    };
+    const c = await send<ExtComment>({ t: 'save', draft });
+    closePop();
+    await load();
+    if (c?.id) select(c.id);
+  };
+  ok.onclick = () => submit?.();
+}
+
+const when = (iso: string) => new Date(iso).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+async function view(c: ExtComment, n: number): Promise<void> {
+  closePop();
+  selected = c.id;
+  const target = found.get(c.id);
+  const r = target ? targetRect(target, c.anchor?.region) : new DOMRect(innerWidth / 2 - 170, 80, 0, 0);
+  showBox(selBox, target ? r : null);
+  const p = el('div', 'pop');
+  const head = el('div', 'pop-head');
+  const del = el('button', 'btn icon', '지우기');
+  const x = el('button', 'btn icon', '×');
+  head.append(el('span', '', `#${n}`), el('span', 'grow'), del, x);
+  const body = el('div', 'pop-body');
+  if (c.title) body.append(el('h3', 'v-title', c.title));
+  body.append(el('div', 'v-meta', `${c.author} · ${when(c.createdAt)}`));
+  if (c.body) body.append(el('div', 'v-body', c.body));
+  p.append(head, body);
+  placePop(p, r);
+  pop = p;
+  place();
+  x.onclick = () => closePop();
+  del.onclick = async () => {
+    await send({ t: 'remove', id: c.id });
+    closePop();
+    await load();
+  };
+  // 달 때 찍은 화면 — 대상 박스와 함께
+  if (c.shot) {
+    const url = await send<string | null>({ t: 'blob', sha: c.shot.sha });
+    if (url && pop === p) {
+      const s = el('div', 'shot');
+      const img = el('img');
+      img.src = url;
+      s.append(img);
+      if (c.shot.box) {
+        const b = el('i');
+        Object.assign(b.style, { left: `${c.shot.box.x * 100}%`, top: `${c.shot.box.y * 100}%`, width: `${c.shot.box.w * 100}%`, height: `${c.shot.box.h * 100}%` });
+        s.append(b);
+      }
+      body.append(s);
+    }
+  }
+}
+
+/* ── 마커 ─────────────────────────────────────────────────────────── */
+let page = pageKey(location.href);
+let list: ExtComment[] = [];
+const found = new Map<string, Element>();
+const lastTry = new Map<string, number>();
+const markEls = new Map<string, HTMLElement>();
+
+async function load(): Promise<void> {
+  if (!alive()) return off();
+  list = await send<ExtComment[]>({ t: 'list', page }).catch(() => []);
+  for (const id of [...markEls.keys()]) {
+    if (list.some((c) => c.id === id)) continue;
+    markEls.get(id)!.remove();
+    markEls.delete(id);
+    found.delete(id);
+  }
+  void send({ t: 'count', n: list.length }).catch(() => {});
+  place();
+}
+
+function select(id: string): void {
+  const i = list.findIndex((c) => c.id === id);
+  if (i >= 0) void view(list[i], i + 1);
+}
+
+/** 요소를 찾아 마커를 놓는다 — 이미 찾은 요소가 그대로면 그대로, 아니면 다시 찾기(1초에 한 번) */
+function place(): void {
+  const now = performance.now();
+  list.forEach((c, i) => {
+    const a = c.anchor;
+    if (!a || c.done) return;
+    let t = found.get(c.id);
+    if (!t || !t.isConnected || !stillMatches(a.fp, t)) {
+      t = undefined;
+      found.delete(c.id);
+      if (now - (lastTry.get(c.id) ?? 0) > 1000) {
+        lastTry.set(c.id, now);
+        const m = resolve(document, a.fp);
+        if (m) {
+          t = m.el;
+          found.set(c.id, t);
+        }
+      }
+    }
+    let m = markEls.get(c.id);
+    if (!m) {
+      m = el('div', 'marker');
+      m.onclick = (e) => {
+        e.stopPropagation();
+        select(c.id);
+      };
+      marks.append(m);
+      markEls.set(c.id, m);
+    }
+    m.textContent = String(i + 1);
+    m.title = c.title ?? '';
+    m.classList.toggle('is-sel', selected === c.id);
+    const r = t ? targetRect(t, a.region) : null;
+    const shown = !!r && (r.width > 0 || r.height > 0) && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
+    m.style.display = shown ? 'flex' : 'none';
+    if (shown) m.style.transform = `translate(${Math.max(12, r!.left)}px, ${Math.max(12, r!.top)}px) translate(-50%, -50%)`;
+    if (selected === c.id && r) showBox(selBox, r);
+  });
+}
+
+let raf = 0;
+const schedule = () => {
+  if (!raf) raf = requestAnimationFrame(() => ((raf = 0), place()));
+};
+
+/* ── 녹화 중 조작 표시 ─────────────────────────────────────────────── */
+let rec: { cursor: HTMLElement; keys: HTMLElement; typing: { el: HTMLElement; at: number } | null } | null = null;
+const KEY_NAME: Record<string, string> = { ' ': 'Space', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Escape: 'Esc' };
+
+function setTrace(on: boolean): void {
+  if (on === !!rec) return;
+  layer.classList.toggle('is-rec', on);
+  if (!on) {
+    rec?.cursor.remove();
+    rec?.keys.remove();
+    rec = null;
+    return;
+  }
+  closePop();
+  setPicker(false);
+  const cursor = el('div', 'cursor');
+  cursor.hidden = true;
+  cursor.innerHTML = '<svg width="22" height="22" viewBox="0 0 22 22"><path d="M3 2 L3 18 L7.5 13.8 L10.6 20.5 L13.4 19.2 L10.4 12.6 L16.5 12.6 Z"/></svg>';
+  const keys = el('div', 'keys');
+  layer.append(cursor, keys);
+  rec = { cursor, keys, typing: null };
+}
+function fade(k: HTMLElement): void {
+  clearTimeout(Number(k.dataset.t));
+  k.classList.remove('is-out');
+  k.dataset.t = String(setTimeout(() => {
+    k.classList.add('is-out');
+    setTimeout(() => k.remove(), 300);
+  }, 2600));
+}
+function traceKey(e: KeyboardEvent): void {
+  if (!rec || e.type !== 'keydown' || /^(Control|Shift|Alt|Meta|CapsLock|Process|Unidentified)$/.test(e.key)) return;
+  const t = e.target as Element | null;
+  const secret = !!t && t.tagName === 'INPUT' && (t as HTMLInputElement).type === 'password';
+  const text = e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey;
+  const now = Date.now();
+  if (text) {
+    const ch = secret ? '•' : e.key;
+    if (rec.typing?.el.isConnected && now - rec.typing.at < 1200) {
+      rec.typing.el.textContent += ch;
+      rec.typing.at = now;
+      return fade(rec.typing.el);
+    }
+    const k = el('span', 'key', ch);
+    rec.keys.append(k);
+    rec.typing = { el: k, at: now };
+    fade(k);
+  } else {
+    if (e.repeat && e.key !== 'Backspace') return;
+    const mods = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Meta'].filter(Boolean);
+    const k = el('span', 'key', [...mods, KEY_NAME[e.key] ?? (e.key.length === 1 ? e.key.toUpperCase() : e.key)].join('+'));
+    rec.keys.append(k);
+    rec.typing = null;
+    fade(k);
+  }
+  while (rec.keys.children.length > 5) rec.keys.firstElementChild!.remove();
+}
+function tracePoint(e: PointerEvent): void {
+  if (!rec) return;
+  const c = rec.cursor;
+  c.hidden = false;
+  c.style.transform = `translate(${e.clientX}px, ${e.clientY}px)`;
+  if (e.type === 'pointerdown') {
+    c.classList.add('is-down');
+    const r = el('span', 'ripple');
+    Object.assign(r.style, { left: `${e.clientX}px`, top: `${e.clientY}px` });
+    layer.append(r);
+    setTimeout(() => r.remove(), 700);
+  } else if (e.type === 'pointerup') c.classList.remove('is-down');
+}
+
+/* ── 연결 ─────────────────────────────────────────────────────────── */
+const opts = { capture: true } as const;
+const onPointerDown = (e: PointerEvent) => (tracePoint(e), onDown(e));
+const onPointerMove = (e: PointerEvent) => (tracePoint(e), onMove(e));
+const onPointerUp = (e: PointerEvent) => (tracePoint(e), onUp(e));
+const onKeyAll = (e: KeyboardEvent) => (traceKey(e), onKey(e));
+const mouseTypes = ['mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu'] as const;
+addEventListener('pointerdown', onPointerDown, opts);
+addEventListener('pointermove', onPointerMove, opts);
+addEventListener('pointerup', onPointerUp, opts);
+for (const t of mouseTypes) addEventListener(t, onMouse, opts);
+addEventListener('keydown', onKeyAll, opts);
+addEventListener('keyup', onKeyAll, opts);
+addEventListener('scroll', schedule, { capture: true, passive: true });
+addEventListener('resize', schedule);
+
+const onMsg = (m: ToContent, _s: unknown, reply: (r: unknown) => void) => {
+  // 지금 상태 — 패널 · 스모크가 묻는다 (보이는 마커 수 · 피커 · 녹화)
+  if (m.t === 'state') return void reply({ page, comments: list.length, markers: [...markEls.values()].filter((e) => e.style.display === 'flex').length, picker, rec: !!rec, pop: !!pop, vw: innerWidth, vh: innerHeight, dpr: devicePixelRatio });
+  if (m.t === 'picker') setPicker(!picker);
+  else if (m.t === 'refresh') void load();
+  else if (m.t === 'trace') setTrace(m.on);
+  else if (m.t === 'off') off();
+};
+chrome.runtime.onMessage.addListener(onMsg);
+
+// 화면이 저절로 바뀌는 곳(표 갱신 · SPA 주소 바뀜)을 따라간다 — 3D 처럼 바쁜 사이트에서도 가볍게, 0.5초에 한 번
+const timer = setInterval(() => {
+  if (!alive()) return off();
+  if (!host.isConnected) document.documentElement.append(host);
+  const now = pageKey(location.href);
+  if (now !== page) {
+    page = now;
+    closePop();
+    void load();
+  } else place();
+}, 500);
+
+function off(): void {
+  clearInterval(timer);
+  removeEventListener('pointerdown', onPointerDown, opts);
+  removeEventListener('pointermove', onPointerMove, opts);
+  removeEventListener('pointerup', onPointerUp, opts);
+  for (const t of mouseTypes) removeEventListener(t, onMouse, opts);
+  removeEventListener('keydown', onKeyAll, opts);
+  removeEventListener('keyup', onKeyAll, opts);
+  removeEventListener('scroll', schedule, { capture: true });
+  removeEventListener('resize', schedule);
+  try {
+    chrome.runtime.onMessage.removeListener(onMsg);
+  } catch {
+    /* 확장이 다시 불러와졌다 */
+  }
+  host.remove();
+  if (w.__terrExt === me) delete w.__terrExt;
+}
+const me: Self = { off };
+w.__terrExt = me;
+void load();
