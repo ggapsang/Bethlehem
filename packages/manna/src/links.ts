@@ -10,6 +10,7 @@
 import { signal } from '@preact/signals';
 import type { Connection, LinkEnd, MannaDoc } from '@core';
 import { displayNo, latest, now, touchParticipant, uid } from '@core';
+import { COMMENT_HREF } from './linkHref';
 import { doc, mutate, notify, popHidden, requestReveal, screenId, selectScreen, selected, user, versionNo } from './store';
 
 /** 연결을 만드는 중 — 시작한 끝 */
@@ -171,7 +172,7 @@ export function pruneConnections(x: MannaDoc): void {
 
 /* ── Comment 링크 — 자유 노트 · Comment 본문에 붙여 두고 눌러서 그 Comment 로 간다 ───────────
  * 마크다운 링크 한 줄로 복사한다: [SCR-002 #3 제목](terr:comment/<id>). id 로 찾으므로 번호 · 순서가 바뀌어도 맞는 곳으로 간다 */
-export const COMMENT_HREF = 'terr:comment/';
+export { COMMENT_HREF };
 
 export function commentLink(d: MannaDoc, screen: string, ann: string): string {
   const label = labelText(d, { kind: 'comment', screen, ann }).replace(/[[\]]/g, (c) => (c === '[' ? '(' : ')'));

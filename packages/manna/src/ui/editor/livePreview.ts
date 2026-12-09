@@ -4,7 +4,7 @@
 import { syntaxTree } from '@codemirror/language';
 import { Facet, type EditorState, type Range } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view';
-import { COMMENT_HREF } from '../../links';
+import { COMMENT_HREF } from '../../linkHref';
 
 /** 읽기 전용이어도 체크박스 토글을 허용할지 */
 export const checkable = Facet.define<boolean, boolean>({ combine: (v) => v.some(Boolean) });
