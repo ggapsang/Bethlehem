@@ -77,7 +77,6 @@ async function render(): Promise<void> {
   for (const c of all) count.set(c.project, (count.get(c.project) ?? 0) + 1);
   const sel = $<HTMLSelectElement>('project');
   sel.replaceChildren(...s.projects.map((p) => new Option(`${p.name} (${count.get(p.id) ?? 0})`, p.id)));
-  if (!s.projects.length) sel.append(new Option('아직 없음 — Comment 를 달면 사이트 이름으로 생긴다', ''));
   sel.value = chosen;
   const pin = $<HTMLSelectElement>('pin');
   pin.replaceChildren(new Option('주소 규칙대로 (자동)', ''), ...s.projects.map((p) => new Option(`${p.name} 에 넣기`, p.id)));
@@ -103,12 +102,10 @@ async function render(): Promise<void> {
   const out: HTMLElement[] = [];
   if (view === 'page') {
     const list = page ? await commentsOf(page) : [];
-    if (!list.length && page) out.push(el('div', 'empty', on ? '이 페이지에 Comment 가 없습니다 · Alt+클릭(요소) · Alt+드래그(영역)로 답니다' : '이 사이트에서 테라리움을 켜면 Alt+클릭으로 Comment 를 단다'));
     for (const [i, c] of list.entries()) out.push(await card(c, i + 1));
   } else {
     const p = s.projects.find((x) => x.id === chosen);
     const groups = p ? await pagesOf(p) : [];
-    if (!groups.length) out.push(el('div', 'empty', '이 프로젝트에 아직 아무것도 없습니다'));
     for (const g of groups) {
       out.push(el('div', 'group-head', `${g.title ? `${g.title} · ` : ''}${pageKey(g.url)}`));
       if (g.note) out.push(el('div', 'group-note', g.note.body));
@@ -130,7 +127,7 @@ async function card(c: ExtComment, n: number): Promise<HTMLElement> {
   cardEl.append(head);
   if (editing === c.id) {
     const title = el('input', 'field');
-    title.placeholder = '제목 (없어도 됩니다)';
+    title.placeholder = '제목';
     title.value = c.title ?? '';
     const body = el('textarea', 'field');
     body.rows = 4;
@@ -197,10 +194,7 @@ async function card(c: ExtComment, n: number): Promise<HTMLElement> {
   acts.append(edit, move, del);
   cardEl.append(acts);
   edit.onclick = () => ((editing = c.id), void render());
-  move.onchange = async () => {
-    await send({ t: 'move', id: c.id, project: move.value });
-    say(`옮김 — ${s.projects.find((p) => p.id === move.value)?.name ?? ''}`);
-  };
+  move.onchange = () => void send({ t: 'move', id: c.id, project: move.value });
   del.onclick = async () => {
     if (!confirm(`#${n} ${c.title ?? ''} — 지웁니다. 되돌릴 수 없습니다.`)) return;
     await send({ t: 'remove', id: c.id });
@@ -223,8 +217,7 @@ $('rec').onclick = async () => {
 $('pick').onclick = async () => {
   say('');
   const ok = await toTab({ t: 'picker', on: true }).then(() => true, () => false);
-  if (!ok) say('이 사이트에서 테라리움이 꺼져 있습니다 — 위의 "이 사이트에서 켜기"', true);
-  else say('피커 켜짐 — 페이지에서 클릭(요소) · 드래그(영역) · Esc 그만');
+  if (!ok) say('이 사이트에서 테라리움이 꺼져 있습니다', true);
 };
 // 피커를 패널에서 켰으면 키보드는 아직 패널에 있다 — 여기서 친 Esc 도 페이지의 피커 · 창을 내린다
 addEventListener('keydown', (e) => {
@@ -243,7 +236,6 @@ $('site').onclick = async () => {
 };
 $<HTMLInputElement>('user').onchange = async (e) => {
   await send({ t: 'setUser', name: (e.target as HTMLInputElement).value });
-  say('기본 이름을 저장했습니다');
 };
 
 /* ── 프로젝트 ─────────────────────────────────────────────────────── */
@@ -267,7 +259,6 @@ $('p-form').onsubmit = async (e) => {
   $('p-form').hidden = true;
   chosen = p.id;
   chosenFor = pageKey(tab?.url ?? '');
-  say(`프로젝트 저장 — ${p.name}${rules.length ? '' : ' (규칙 없음: 손으로만 채운다)'}`);
   await render();
 };
 $('p-del').onclick = async () => {
@@ -275,7 +266,6 @@ $('p-del').onclick = async () => {
   if (!p || !confirm(`프로젝트 "${p.name}" 를 지웁니다. 안의 Comment 는 지워지지 않고 주소 규칙대로 다른 프로젝트로 갑니다.`)) return;
   await send({ t: 'removeProject', id: p.id });
   $('p-form').hidden = true;
-  say(`프로젝트 지움 — ${p.name}`);
 };
 $<HTMLSelectElement>('project').onchange = (e) => {
   chosen = (e.target as HTMLSelectElement).value;
@@ -288,7 +278,6 @@ $<HTMLSelectElement>('pin').onchange = async (e) => {
 $('p-export').onclick = async () => {
   const p = s.projects.find((x) => x.id === chosen);
   if (!p) return;
-  say('내보내는 중…');
   try {
     const r = await exportProject(p);
     const a = el('a');

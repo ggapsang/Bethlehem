@@ -7,7 +7,7 @@
   <header class="head">
     <strong>테라리움</strong>
     <span class="grow"></span>
-    <button class="btn" id="pick" title="피커 — Alt 없이 클릭으로 고른다 (Alt+Shift+C · Esc 그만)">피커</button>
+    <button class="btn" id="pick" title="피커 (Alt+Shift+C)">피커</button>
     <button class="btn rec" id="rec" title="녹화 (Alt+Shift+R)">● 녹화</button>
   </header>
 
@@ -18,7 +18,7 @@
 
   <section class="bar">
     <label class="lbl" for="user">기본 이름</label>
-    <input class="field" id="user" maxlength="40" placeholder="Comment 에 붙는 이름 (예: 홍길동)" />
+    <input class="field" id="user" maxlength="40" placeholder="이름" />
   </section>
 
   <section class="box">
@@ -33,8 +33,8 @@
     </div>
     <div class="hint" id="p-info"></div>
     <form class="editor" id="p-form" hidden>
-      <input class="field" id="p-name" maxlength="80" placeholder="프로젝트 이름 (예: KAIROS 모니터링)" />
-      <textarea class="field" id="p-rules" rows="3" placeholder="주소 규칙 — 한 줄에 하나, 경로 앞부분 (예: kairos.xdt.com/monitor/)&#10;비우면 손으로만 채운다"></textarea>
+      <input class="field" id="p-name" maxlength="80" placeholder="프로젝트 이름" />
+      <textarea class="field" id="p-rules" rows="3" placeholder="kairos.xdt.com/monitor/"></textarea>
       <div class="bar wrap">
         <button class="btn small danger" type="button" id="p-del">프로젝트 지우기</button>
         <span class="grow"></span>
@@ -54,8 +54,8 @@
   </nav>
 
   <section class="note-box" id="note-box">
-    <label class="lbl" for="note">자유 노트 — 이 페이지</label>
-    <textarea class="field" id="note" rows="4" placeholder="이 페이지에 대한 메모 · 정리 · 할 일 (내보내면 화면 노트로 들어간다)"></textarea>
+    <label class="lbl" for="note">자유 노트</label>
+    <textarea class="field" id="note" rows="4"></textarea>
   </section>
 
   <div class="note-msg" id="msg"></div>

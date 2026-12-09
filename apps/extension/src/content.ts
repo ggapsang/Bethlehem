@@ -30,7 +30,7 @@ const alive = () => {
 const host = document.createElement('terrarium-ext');
 host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none;display:block';
 const root = host.attachShadow({ mode: 'closed' });
-root.innerHTML = `<style>${css}</style><div class="layer"><div class="box hover"></div><div class="box drag"></div><div class="box sel"></div><div class="marks"></div><div class="hint">고르는 중 · 클릭은 요소 · 드래그는 영역 · Esc 그만</div></div>`;
+root.innerHTML = `<style>${css}</style><div class="layer"><div class="box hover"></div><div class="box drag"></div><div class="box sel"></div><div class="marks"></div><div class="hint">피커</div></div>`;
 const layer = root.querySelector('.layer') as HTMLElement;
 const hoverBox = root.querySelector('.box.hover') as HTMLElement;
 const dragBox = root.querySelector('.box.drag') as HTMLElement;
@@ -231,20 +231,20 @@ async function compose(target: Element, region?: Region): Promise<void> {
   const p = el('div', 'pop');
   const body = el('div', 'pop-body');
   const title = el('input', 'field title-in');
-  title.placeholder = '제목 (없어도 됩니다)';
+  title.placeholder = '제목';
   const text = el('textarea', 'field');
   text.rows = 4;
   text.placeholder = 'Comment';
   const nameRow = el('label', 'name-row');
   const name = el('input', 'field');
-  name.placeholder = '이름 (예: 홍길동)';
+  name.placeholder = '이름';
   name.maxLength = 40;
   name.value = defName ?? '';
   nameRow.append(el('span', 'kbd', '이름'), name);
   const row = el('div', 'row');
   const ok = el('button', 'btn primary', '추가');
   const no = el('button', 'btn', '취소');
-  row.append(el('span', 'kbd grow', 'Ctrl+Enter 추가 · Esc 취소'), no, ok);
+  row.append(el('span', 'grow'), no, ok);
   body.append(title, text, nameRow, row);
   p.append(body);
   placePop(p, r);
@@ -300,7 +300,7 @@ async function view(c: ExtComment, n: number): Promise<void> {
   // 편집 — 제목 · 본문을 그 자리에서 고친다 (고친 기록은 history 에)
   edit.onclick = () => {
     const title = el('input', 'field title-in');
-    title.placeholder = '제목 (없어도 됩니다)';
+    title.placeholder = '제목';
     title.value = c.title ?? '';
     const text = el('textarea', 'field');
     text.rows = 4;
@@ -308,7 +308,7 @@ async function view(c: ExtComment, n: number): Promise<void> {
     const row = el('div', 'row');
     const ok = el('button', 'btn primary', '저장');
     const no = el('button', 'btn', '취소');
-    row.append(el('span', 'kbd grow', 'Ctrl+Enter 저장 · Esc 취소'), no, ok);
+    row.append(el('span', 'grow'), no, ok);
     body.replaceChildren(title, text, row);
     edit.remove();
     text.focus();
