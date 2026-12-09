@@ -4,7 +4,7 @@
   "description": "웹 페이지 위에 바로 Comment 를 단다 — 요소 · 영역, 달 때 찍은 화면, 조작 녹화.",
   "version": "0.0.0",
   "icons": { "16": "icon-64.png", "48": "icon-64.png", "128": "icon-256.png" },
-  "action": { "default_title": "테라리움 — 이 사이트에서 켜기 / 끄기", "default_icon": { "16": "icon-64.png", "32": "icon-64.png" } },
+  "action": { "default_title": "테라리움 — 패널 열기 · 이 사이트에서 켜기", "default_icon": { "16": "icon-64.png", "32": "icon-64.png" } },
   "background": { "service_worker": "background.js" },
   "side_panel": { "default_path": "panel.html" },
   "permissions": ["activeTab", "scripting", "storage", "unlimitedStorage", "sidePanel", "tabCapture", "offscreen"],

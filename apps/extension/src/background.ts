@@ -3,14 +3,14 @@
  * 사이트 켜기/끄기 · 화면 찍기(captureVisibleTab) · 저장(IndexedDB) · 단축키 · 배지 · 녹화(tabCapture → offscreen) */
 import type { Clip } from '@core';
 import { MAX_W } from '@manna/stage/record';
-import { commentsOf, deleteComment, getBlob, getComment, putBlob, putComment } from './db';
-import { originOf, pageKey, sha256, type Draft, type ExtComment, type RecState, type ToContent, type ToOffscreen, type ToWorker } from './shared';
+import { allComments, commentsOf, deleteComment, getBlob, getComment, getNote, putBlob, putComment, putNote } from './db';
+import { classify, originOf, pageKey, settings, sha256, type Draft, type ExtComment, type Project, type RecState, type ToContent, type ToOffscreen, type ToWorker } from './shared';
 
 const SCRIPT_ID = 'terrarium-sites';
 
 /* ── 켠 사이트 ─────────────────────────────────────────────────────── */
 async function sites(): Promise<string[]> {
-  return ((await chrome.storage.local.get('sites')).sites as string[] | undefined) ?? [];
+  return (await settings()).sites;
 }
 
 /** 켠 사이트에 다시 왔을 때 content script 가 저절로 들어가게 — 권한이 있는 사이트만 */
@@ -47,14 +47,21 @@ async function disableSite(origin: string, tabId?: number): Promise<void> {
   }
 }
 
-/* 툴바 아이콘 — 이 사이트에서 테라리움 켜기/끄기 */
-chrome.action.onClicked.addListener(async (tab) => {
+/* 툴바 아이콘 — 사이드 패널을 열고(창에 붙어 탭을 옮겨도 그대로) 이 사이트에서 테라리움을 켠다. 끄기는 패널에서
+ * 패널 열기 · 권한 묻기는 사용자 동작 안에서만 되므로 await 앞에서 바로 부른다 */
+chrome.action.onClicked.addListener((tab) => {
+  void chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
   const origin = originOf(tab.url ?? '');
   if (!/^https?:/.test(origin) || tab.id == null) return;
-  if ((await sites()).includes(origin)) return disableSite(origin, tab.id);
+  const tabId = tab.id;
   // 다시 왔을 때도 마커를 붙이려면 그 사이트 권한이 있어야 한다 — 그 사이트만 묻는다. 거절해도 이번에는 켜진다(activeTab)
-  await chrome.permissions.request({ origins: [`${origin}/*`] }).catch(() => false);
-  await enableSite(origin, tab.id);
+  const asked = chrome.permissions.request({ origins: [`${origin}/*`] }).catch(() => false);
+  void (async () => {
+    if ((await sites()).includes(origin)) return inject(tabId);
+    await asked;
+    await enableSite(origin, tabId);
+    broadcast({ t: 'changed' });
+  })();
 });
 
 chrome.runtime.onInstalled.addListener(() => void syncScripts());
@@ -65,27 +72,84 @@ chrome.permissions.onRemoved.addListener(() => void syncScripts());
 /* ── 단축키 ───────────────────────────────────────────────────────── */
 chrome.commands.onCommand.addListener(async (cmd, tab) => {
   if (!tab?.id) return;
-  if (cmd === 'panel') return void chrome.sidePanel.open({ tabId: tab.id }).catch(() => {});
+  if (cmd === 'panel') return void chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
   if (cmd === 'record') return void toggleRec(tab.id);
   if (cmd === 'picker') {
     const origin = originOf(tab.url ?? '');
     if (!/^https?:/.test(origin)) return;
     if (!(await sites()).includes(origin)) await enableSite(origin, tab.id);
-    await toTab(tab.id, { t: 'picker' });
+    await toTab(tab.id, { t: 'picker', on: true });
   }
 });
 
 /* ── 저장 ─────────────────────────────────────────────────────────── */
 async function user(): Promise<string> {
-  return ((await chrome.storage.local.get('user')).user as string | undefined) ?? '';
+  return (await settings()).user;
 }
 
-function broadcast(m: { t: 'changed'; page: string }): void {
+/** 패널에 알리고, 켜진 탭의 마커를 다시 그린다 */
+function broadcast(m: { t: 'changed'; page?: string }): void {
   chrome.runtime.sendMessage(m).catch(() => {}); // 패널이 닫혀 있으면 받을 곳이 없다
+  void chrome.tabs.query({}).then((tabs) => {
+    for (const t of tabs) if (t.id != null && /^https?:/.test(t.url ?? '') && (!m.page || pageKey(t.url!) === m.page)) void toTab(t.id, { t: 'refresh' });
+  });
+}
+
+/* ── 프로젝트 — 주소 규칙으로 저절로, 필요하면 직접 (docs/EXTENSION_PLAN.md §3) ── */
+const hostOf = (url: string) => {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+};
+async function setProjects(list: Project[]): Promise<void> {
+  await chrome.storage.local.set({ projects: list });
+}
+/** 이 주소의 프로젝트 — 맞는 규칙이 없으면 사이트 이름으로 하나 만든다(규칙 = 사이트 전체) */
+async function projectFor(url: string): Promise<string> {
+  const list = (await settings()).projects;
+  const hit = classify(url, list);
+  if (hit) return hit.id;
+  const p: Project = { id: crypto.randomUUID(), name: hostOf(url), rules: [`${hostOf(url)}/`], createdAt: new Date().toISOString() };
+  await setProjects([...list, p]);
+  return p.id;
+}
+/** 규칙이 바뀌면 손으로 넣지 않은 Comment 를 다시 나눈다 */
+async function reclassify(): Promise<void> {
+  for (const c of await allComments()) {
+    if (c.manual) continue;
+    const p = await projectFor(c.url);
+    if (p !== c.project) await putComment({ ...c, project: p });
+  }
+}
+async function saveProject(p: Omit<Project, 'id' | 'createdAt'> & { id?: string }): Promise<Project> {
+  const list = (await settings()).projects;
+  const clean = { name: p.name.trim().slice(0, 80) || '이름 없는 프로젝트', rules: p.rules.map((r) => r.trim()).filter(Boolean) };
+  const old = p.id ? list.find((x) => x.id === p.id) : undefined;
+  const next: Project = old ? { ...old, ...clean } : { id: crypto.randomUUID(), createdAt: new Date().toISOString(), ...clean };
+  await setProjects(old ? list.map((x) => (x.id === old.id ? next : x)) : [...list, next]);
+  await reclassify();
+  broadcast({ t: 'changed' });
+  return next;
+}
+async function removeProject(id: string): Promise<void> {
+  const s = await settings();
+  await setProjects(s.projects.filter((p) => p.id !== id));
+  if (s.pin === id) await chrome.storage.local.set({ pin: null });
+  // 그 프로젝트의 Comment 는 주소 규칙대로 다른 프로젝트로 간다
+  for (const c of await allComments()) if (c.project === id) await putComment({ ...c, project: '', manual: false });
+  await reclassify();
+  broadcast({ t: 'changed' });
 }
 
 async function save(d: Draft): Promise<ExtComment> {
   const now = new Date().toISOString();
+  const s = await settings();
+  const pin = s.pin && s.projects.some((p) => p.id === s.pin) ? s.pin : null;
+  const author = (d.author ?? '').trim().slice(0, 40) || s.user || '이름 없음';
+  // 처음 쓴 이름이 기본 이름이 된다 (패널에서 바꾼다)
+  if (!s.user && d.author?.trim()) await chrome.storage.local.set({ user: author });
   const c: ExtComment = {
     id: crypto.randomUUID(),
     version: 1,
@@ -94,14 +158,16 @@ async function save(d: Draft): Promise<ExtComment> {
     body: d.body,
     ...(d.shot ? { shot: d.shot } : {}),
     ...(d.clips?.length ? { clips: d.clips } : {}),
-    author: (await user()) || '이름 없음',
+    author,
     createdAt: now,
     updatedAt: now,
     replies: [],
     history: [],
     page: d.page,
     url: d.url,
-    project: originOf(d.url),
+    ...(d.pageTitle ? { pageTitle: d.pageTitle } : {}),
+    project: pin ?? (await projectFor(d.url)),
+    ...(pin ? { manual: true } : {}),
   };
   await putComment(c);
   broadcast({ t: 'changed', page: c.page });
@@ -192,8 +258,7 @@ async function stopRec(): Promise<RecState | { error: string }> {
   const name = (await user()) || '이름 없음';
   const clip: Clip = { id: crypto.randomUUID(), ...res.clip, author: name, at: new Date().toISOString() };
   // 화면 전체 Comment 로 — 녹화 편집기(구간 → Comment)는 1단계
-  await save({ url, page: pageKey(url), title: '화면 녹화', body: '', clips: [clip] });
-  if (r.tabId != null) await toTab(r.tabId, { t: 'refresh' });
+  await save({ url, page: pageKey(url), pageTitle: tab?.title, author: name, title: '화면 녹화', body: '', clips: [clip] });
   return { on: false };
 }
 
@@ -213,6 +278,54 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
       if (c) broadcast({ t: 'changed', page: c.page });
       return true;
     }
+    case 'update': {
+      // 고친 것은 history 에 남긴다 (프로그램과 같다)
+      const c = await getComment(m.id);
+      if (!c) return null;
+      const by = (await user()) || c.author;
+      const at = new Date().toISOString();
+      const next: ExtComment = { ...c, history: [...c.history] };
+      for (const f of ['title', 'body'] as const) {
+        const v = m[f]?.trim();
+        if (v === undefined || v === (c[f] ?? '')) continue;
+        next.history.push({ at, by, field: f, from: c[f] ?? '', to: v });
+        if (f === 'body') next.body = v;
+        else if (v) next.title = v;
+        else delete next.title;
+      }
+      if (next.history.length === c.history.length) return c;
+      next.updatedAt = at;
+      await putComment(next);
+      broadcast({ t: 'changed', page: c.page });
+      return next;
+    }
+    case 'move': {
+      const c = await getComment(m.id);
+      if (!c) return null;
+      await putComment({ ...c, project: m.project, manual: true });
+      broadcast({ t: 'changed', page: c.page });
+      return true;
+    }
+    case 'enable':
+      await enableSite(m.origin, m.tabId);
+      broadcast({ t: 'changed' });
+      return true;
+    case 'disable':
+      await disableSite(m.origin, m.tabId);
+      broadcast({ t: 'changed' });
+      return true;
+    case 'saveProject':
+      return saveProject(m.project);
+    case 'removeProject':
+      await removeProject(m.id);
+      return true;
+    case 'setPin':
+      await chrome.storage.local.set({ pin: m.project });
+      return true;
+    case 'setNote':
+      await putNote({ ...m.note, updatedAt: new Date().toISOString() });
+      chrome.runtime.sendMessage({ t: 'note', page: m.note.page }).catch(() => {});
+      return true;
     case 'blob':
       return dataUrl(m.sha);
     case 'count':
@@ -241,4 +354,4 @@ chrome.runtime.onMessage.addListener((m: ToWorker & { to?: string }, sender, rep
 });
 
 /* 테스트(스모크)가 service worker 에서 부른다 — 아이콘 · 단축키를 누를 수 없으므로 */
-Object.assign(self, { __terr: { enableSite, disableSite, toggleRec, sites, list: commentsOf } });
+Object.assign(self, { __terr: { enableSite, disableSite, toggleRec, sites, list: commentsOf, all: allComments, note: getNote, settings } });

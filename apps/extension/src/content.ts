@@ -103,7 +103,8 @@ const block = (e: Event) => {
 
 function onDown(e: PointerEvent): void {
   if (isOurs(e) || e.button !== 0 || !(e.altKey || picker) || rec) return;
-  block(e);
+  // 기본 동작은 두고(포커스가 페이지로 와야 Esc · 입력이 바로 된다) 사이트로만 보내지 않는다. 글자 선택 · 끌기는 아래에서 막는다
+  e.stopImmediatePropagation();
   if (e.altKey) altUsed = true;
   closePop();
   gesture = { x: e.clientX, y: e.clientY, drag: false };
@@ -143,7 +144,13 @@ function onUp(e: PointerEvent): void {
 /** 고르기에 딸린 마우스 이벤트는 사이트로 보내지 않는다 (Alt+클릭 링크 내려받기 · 사이트의 클릭 동작) */
 function onMouse(e: MouseEvent): void {
   if (isOurs(e)) return;
-  if (gesture || performance.now() - swallow < 400) block(e);
+  if (!gesture && performance.now() - swallow >= 400) return;
+  if (e.type === 'mousedown') e.stopImmediatePropagation();
+  else block(e);
+}
+/** 고르는 동안 글자 선택 · 끌기가 시작되지 않게 */
+function onSelect(e: Event): void {
+  if (gesture) block(e);
 }
 
 function onKey(e: KeyboardEvent): void {
@@ -153,7 +160,7 @@ function onKey(e: KeyboardEvent): void {
     if (e.type !== 'keydown') return;
     if (e.key === 'Escape') {
       e.preventDefault();
-      closePop();
+      escape();
     } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       submit?.();
@@ -167,8 +174,7 @@ function onKey(e: KeyboardEvent): void {
   }
   if (e.type === 'keydown' && e.key === 'Escape' && (picker || pop)) {
     block(e);
-    setPicker(false);
-    closePop();
+    escape();
   }
   if (e.type === 'keyup' && e.key === 'Alt' && !picker && !gesture) showBox(hoverBox, null);
 }
@@ -177,6 +183,12 @@ function onKey(e: KeyboardEvent): void {
 let pop: HTMLElement | null = null;
 let submit: (() => void) | null = null;
 let selected: string | null = null;
+
+/** Esc — 한 번에 피커도 창도 모두 내린다 */
+function escape(): void {
+  setPicker(false);
+  closePop();
+}
 
 function closePop(): void {
   pop?.remove();
@@ -214,40 +226,41 @@ async function compose(target: Element, region?: Region): Promise<void> {
   host.style.visibility = '';
   showBox(selBox, r);
   const box = { x: r.left / innerWidth, y: r.top / innerHeight, w: r.width / innerWidth, h: r.height / innerHeight };
-  const needName = !(await send<string>({ t: 'user' }).catch(() => ''));
+  const defName = await send<string>({ t: 'user' }).catch(() => '');
 
   const p = el('div', 'pop');
   const body = el('div', 'pop-body');
-  const name = el('input', 'field');
-  name.placeholder = '내 이름 (예: 홍길동)';
-  name.maxLength = 40;
   const title = el('input', 'field title-in');
   title.placeholder = '제목 (없어도 됩니다)';
   const text = el('textarea', 'field');
   text.rows = 4;
   text.placeholder = 'Comment';
+  const nameRow = el('label', 'name-row');
+  const name = el('input', 'field');
+  name.placeholder = '이름 (예: 홍길동)';
+  name.maxLength = 40;
+  name.value = defName ?? '';
+  nameRow.append(el('span', 'kbd', '이름'), name);
   const row = el('div', 'row');
   const ok = el('button', 'btn primary', '추가');
   const no = el('button', 'btn', '취소');
   row.append(el('span', 'kbd grow', 'Ctrl+Enter 추가 · Esc 취소'), no, ok);
-  if (needName) body.append(name);
-  body.append(title, text, row);
+  body.append(title, text, nameRow, row);
   p.append(body);
   placePop(p, r);
   pop = p;
-  (needName ? name : title).focus();
+  title.focus();
 
   no.onclick = () => closePop();
   submit = async () => {
     if (!title.value.trim() && !text.value.trim()) return text.focus();
-    if (needName) {
-      if (!name.value.trim()) return name.focus();
-      await send({ t: 'setUser', name: name.value });
-    }
+    if (!name.value.trim()) return name.focus();
     const url = location.href;
     const draft: Draft = {
       url,
       page: pageKey(url),
+      pageTitle: document.title.trim().slice(0, 120) || undefined,
+      author: name.value.trim(),
       anchor: { fp: fingerprint(target), ...(region ? { region } : {}), trail: trailOf(document), props: styleProps(target), page: url, html: snippetOf(target) },
       ...(shot ? { shot: { ...shot, box } } : {}),
       ...(title.value.trim() ? { title: title.value.trim() } : {}),
@@ -271,9 +284,10 @@ async function view(c: ExtComment, n: number): Promise<void> {
   showBox(selBox, target ? r : null);
   const p = el('div', 'pop');
   const head = el('div', 'pop-head');
+  const edit = el('button', 'btn icon', '편집');
   const del = el('button', 'btn icon', '지우기');
   const x = el('button', 'btn icon', '×');
-  head.append(el('span', '', `#${n}`), el('span', 'grow'), del, x);
+  head.append(el('span', '', `#${n}`), el('span', 'grow'), edit, del, x);
   const body = el('div', 'pop-body');
   if (c.title) body.append(el('h3', 'v-title', c.title));
   body.append(el('div', 'v-meta', `${c.author} · ${when(c.createdAt)}`));
@@ -283,6 +297,30 @@ async function view(c: ExtComment, n: number): Promise<void> {
   pop = p;
   place();
   x.onclick = () => closePop();
+  // 편집 — 제목 · 본문을 그 자리에서 고친다 (고친 기록은 history 에)
+  edit.onclick = () => {
+    const title = el('input', 'field title-in');
+    title.placeholder = '제목 (없어도 됩니다)';
+    title.value = c.title ?? '';
+    const text = el('textarea', 'field');
+    text.rows = 4;
+    text.value = c.body;
+    const row = el('div', 'row');
+    const ok = el('button', 'btn primary', '저장');
+    const no = el('button', 'btn', '취소');
+    row.append(el('span', 'kbd grow', 'Ctrl+Enter 저장 · Esc 취소'), no, ok);
+    body.replaceChildren(title, text, row);
+    edit.remove();
+    text.focus();
+    no.onclick = () => select(c.id);
+    submit = async () => {
+      if (!title.value.trim() && !text.value.trim()) return text.focus();
+      await send({ t: 'update', id: c.id, title: title.value, body: text.value });
+      await load();
+      select(c.id);
+    };
+    ok.onclick = () => submit?.();
+  };
   del.onclick = async () => {
     await send({ t: 'remove', id: c.id });
     closePop();
@@ -460,13 +498,32 @@ addEventListener('pointerup', onPointerUp, opts);
 for (const t of mouseTypes) addEventListener(t, onMouse, opts);
 addEventListener('keydown', onKeyAll, opts);
 addEventListener('keyup', onKeyAll, opts);
+addEventListener('selectstart', onSelect, opts);
+addEventListener('dragstart', onSelect, opts);
 addEventListener('scroll', schedule, { capture: true, passive: true });
 addEventListener('resize', schedule);
 
+/** 열린 창의 칸 순서와 단추 자리 — 닫힌 shadow root 라 밖(스모크)에서는 이것으로 본다 */
+function popState(): { fields: string[]; buttons: { text: string; x: number; y: number }[] } {
+  if (!pop) return { fields: [], buttons: [] };
+  const fields = Array.from(pop.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea'), (e) =>
+    e.classList.contains('title-in') ? 'title' : e.tagName === 'TEXTAREA' ? 'body' : `name:${e.value}`);
+  const buttons = Array.from(pop.querySelectorAll('button'), (e) => {
+    const r = e.getBoundingClientRect();
+    return { text: e.textContent ?? '', x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  return { fields, buttons };
+}
+
 const onMsg = (m: ToContent, _s: unknown, reply: (r: unknown) => void) => {
   // 지금 상태 — 패널 · 스모크가 묻는다 (보이는 마커 수 · 피커 · 녹화)
-  if (m.t === 'state') return void reply({ page, comments: list.length, markers: [...markEls.values()].filter((e) => e.style.display === 'flex').length, picker, rec: !!rec, pop: !!pop, vw: innerWidth, vh: innerHeight, dpr: devicePixelRatio });
-  if (m.t === 'picker') setPicker(!picker);
+  if (m.t === 'state') return void reply({ page, comments: list.length, markers: [...markEls.values()].filter((e) => e.style.display === 'flex').length, picker, rec: !!rec, pop: !!pop, vw: innerWidth, vh: innerHeight, dpr: devicePixelRatio, ...popState() });
+  if (m.t === 'select') {
+    select(m.id);
+    return void reply(true);
+  }
+  if (m.t === 'picker') setPicker(m.on ?? !picker);
+  else if (m.t === 'esc') escape();
   else if (m.t === 'refresh') void load();
   else if (m.t === 'trace') setTrace(m.on);
   else if (m.t === 'off') off();
@@ -493,6 +550,8 @@ function off(): void {
   for (const t of mouseTypes) removeEventListener(t, onMouse, opts);
   removeEventListener('keydown', onKeyAll, opts);
   removeEventListener('keyup', onKeyAll, opts);
+  removeEventListener('selectstart', onSelect, opts);
+  removeEventListener('dragstart', onSelect, opts);
   removeEventListener('scroll', schedule, { capture: true });
   removeEventListener('resize', schedule);
   try {

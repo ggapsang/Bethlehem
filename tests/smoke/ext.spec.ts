@@ -1,9 +1,10 @@
 /* 크롬 확장 스모크 — 확장을 올린 크롬으로 테스트 사이트에서 (docs/EXTENSION_PLAN.md 0단계) */
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { extname, join, normalize, resolve } from 'node:path';
+import { parseManna } from '../../packages/core/src';
 import type { Page } from 'playwright-core';
-import { check, launchExt, until, wait, type ExtCtx, type Spec } from './lib';
+import { check, launchExt, openDoc, tempDir, until, wait, type ExtCtx, type Spec } from './lib';
 
 /** 사이트 대신 — example/proto(OHT 모니터링: 캔버스 · 실시간 표 · 탭)를 로컬 http 로 띄운다.
  *  사내 사이트(KAIROS · semicon-xms)는 이 PC 에서 띄운 자동화 크롬이 열지 못하거나(ERR_BLOCKED_BY_CLIENT) 내려가 있을 때가 있어, 늘 되는 것으로 */
@@ -21,8 +22,8 @@ function serve(dir: string): Promise<{ url: string; server: Server }> {
 }
 const files = [/^apps\/extension\//, /^scripts\/build-extension\.ts$/, /^packages\/core\/src\/fingerprint\.ts$/, /^packages\/manna\/src\/stage\/record\.ts$/, /^tests\/smoke\/ext\.spec\.ts$/];
 
-type State = { page: string; comments: number; markers: number; picker: boolean; rec: boolean; pop: boolean };
-type Saved = { id: string; title?: string; body: string; author: string; anchor?: { fp: { tag: string }; region?: unknown }; shot?: { sha: string; w: number; h: number; box?: { x: number; y: number; w: number; h: number } }; clips?: { sha: string; ms: number; w: number; h: number }[] };
+type State = { page: string; comments: number; markers: number; picker: boolean; rec: boolean; pop: boolean; fields: string[]; buttons: { text: string; x: number; y: number }[] };
+type Saved = { id: string; title?: string; body: string; author: string; project: string; manual?: boolean; history: unknown[]; anchor?: { fp: { tag: string }; region?: unknown }; shot?: { sha: string; w: number; h: number; box?: { x: number; y: number; w: number; h: number } }; clips?: { sha: string; ms: number; w: number; h: number }[] };
 
 /** 서비스 워커에서 — 아이콘 · 단축키를 누를 수 없으므로 같은 함수를 직접 부른다 */
 const sw = <T>(e: ExtCtx, fn: string, ...a: unknown[]): Promise<T> =>
@@ -99,18 +100,20 @@ export const extSpecs: Spec[] = [
       check('켜면 페이지에 들어간다', !!(await until(() => state(e, id), 5000)));
       await page.evaluate(() => ((window as unknown as { __clicks: number }).__clicks = 0));
 
-      // Alt+클릭 → 작성 창 (이름 · 제목 · 본문) → Ctrl+Enter
+      // Alt+클릭 → 작성 창 (제목 · 본문 · 이름) → Ctrl+Enter
       await page.mouse.move(t.x, t.y);
       await page.keyboard.down('Alt');
       await page.mouse.click(t.x, t.y);
       await page.keyboard.up('Alt');
       check('켠 사이트 — Alt+클릭은 사이트로 가지 않는다', (await page.evaluate(() => (window as unknown as { __clicks: number }).__clicks)) === 0);
       check('작성 창이 뜬다', !!(await until(async () => (await state(e, id))?.pop, 5000)));
-      await page.keyboard.type('검증봇');
-      await page.keyboard.press('Tab');
+      const f1 = (await state(e, id))?.fields.join(',');
+      check('작성 창 — 제목 · 본문 · 이름(맨 뒤) 순서', f1 === 'title,body,name:', f1);
       await page.keyboard.type('확장 첫 Comment');
       await page.keyboard.press('Tab');
       await page.keyboard.type('wasd 를 쳐도 사이트로 가지 않는다');
+      await page.keyboard.press('Tab');
+      await page.keyboard.type('검증봇');
       await page.keyboard.press('Control+Enter');
       const saved = await until(async () => (await sw<Saved[]>(e, 'list', origin + new URL(SITE).pathname))[0], 5000);
       check('저장 — 제목 · 본문 · 이름', saved?.title === '확장 첫 Comment' && saved.body.startsWith('wasd') && saved.author === '검증봇', JSON.stringify({ t: saved?.title, a: saved?.author }));
@@ -126,6 +129,8 @@ export const extSpecs: Spec[] = [
       await page.mouse.up();
       await page.keyboard.up('Alt');
       await until(async () => (await state(e, id))?.pop, 3000);
+      const f2 = (await state(e, id))?.fields.join(',');
+      check('두 번째부터 이름이 채워져 있다', f2 === 'title,body,name:검증봇', f2);
       await page.keyboard.type('영역');
       await page.keyboard.press('Control+Enter');
       const two = await until(async () => {
@@ -179,6 +184,161 @@ export const extSpecs: Spec[] = [
         }).catch(() => false), 8000);
         check('패널 — 클립이 재생된다', !!played);
       }
+    },
+  },
+  {
+    // 사이드 패널 — 기본 이름 · 편집 · Esc · 프로젝트(규칙 · 옮기기) · 자유 노트 · 테라리움 파일 내보내기
+    name: 'ext-panel',
+    kind: 'ext',
+    files,
+    async run() {
+      const { url: SITE, server } = await serve('example/proto');
+      const e = await launchExt();
+      e.ctx.on('close', () => server.close());
+      const page = await e.ctx.newPage();
+      await page.goto(SITE, { waitUntil: 'load' });
+      await wait(1500);
+      const origin = new URL(SITE).origin;
+      const host = new URL(SITE).host;
+      const id = await tabId(e, origin);
+      await sw(e, 'enableSite', origin, id);
+      await until(() => state(e, id), 5000);
+      const t = await target(page);
+      if (!t) return check('고를 요소', false, '화면 위쪽에 글이 있는 작은 요소가 없다');
+      // 패널은 탭으로 띄운다 — 사이트 탭을 앞에 두면 패널은 그 탭을 본다(Playwright 는 뒤 탭도 누른다)
+      const panel = await e.ctx.newPage();
+      await panel.goto(`chrome-extension://${e.id}/panel.html`);
+      await page.bringToFront();
+      const panelErrors: string[] = [];
+      panel.on('pageerror', (x) => panelErrors.push(x.message));
+      await until(() => panel.evaluate(() => document.getElementById('page')!.textContent!.startsWith('http')), 5000);
+
+      // 기본 이름 — 패널에서 정하면 작성 창 맨 뒤 이름 칸에 들어 있다
+      await panel.fill('#user', '패널봇');
+      await panel.press('#user', 'Tab');
+      check('패널 — 기본 이름 저장', !!(await until(async () => (await sw<{ user: string }>(e, 'settings')).user === '패널봇', 3000)));
+      const pick = async (x: number, y: number) => {
+        await page.mouse.move(x, y);
+        await page.keyboard.down('Alt');
+        await page.mouse.click(x, y);
+        await page.keyboard.up('Alt');
+        return until(async () => (await state(e, id))?.pop, 5000);
+      };
+      await pick(t.x, t.y);
+      const f = (await state(e, id))?.fields.join(',');
+      check('작성 창 — 패널의 기본 이름이 맨 뒤 칸에', f === 'title,body,name:패널봇', f);
+      await page.keyboard.type('첫 Comment');
+      await page.keyboard.press('Tab');
+      await page.keyboard.type('처음 쓴 글');
+      await page.keyboard.press('Control+Enter');
+      const rootPage = origin + new URL(SITE).pathname;
+      const a = await until(async () => (await sw<Saved[]>(e, 'list', rootPage))[0], 5000);
+      check('저장 — 기본 이름으로', a?.author === '패널봇', a?.author);
+      if (!a) return;
+
+      // 페이지에서 편집 — 마커 창의 '편집' → 고쳐 저장, 고친 기록이 남는다
+      await e.sw.evaluate(([tid, cid]) => chrome.tabs.sendMessage(tid, { t: 'select', id: cid }), [id, a.id] as const);
+      const editBtn = await until(async () => (await state(e, id))?.buttons.find((b) => b.text === '편집'), 3000);
+      check('페이지 창 — 편집 단추', !!editBtn);
+      if (editBtn) {
+        await page.mouse.click(editBtn.x, editBtn.y);
+        await until(async () => (await state(e, id))?.fields.join(',') === 'title,body', 3000);
+        await page.keyboard.press('Control+A');
+        await page.keyboard.type('페이지에서 고친 글');
+        await page.keyboard.press('Control+Enter');
+        const a2 = await until(async () => (await sw<Saved[]>(e, 'list', rootPage)).find((c) => c.body === '페이지에서 고친 글'), 4000);
+        check('페이지에서 편집 — 본문이 바뀌고 기록이 남는다', !!a2 && a2.history.length === 1 && a2.title === '첫 Comment', JSON.stringify(a2?.history));
+      }
+      await page.keyboard.press('Escape');
+
+      // 패널에서 편집
+      const card = `.card[data-id="${a.id}"]`;
+      await panel.click(`${card} button:has-text("편집")`);
+      await panel.fill(`${card} textarea`, '패널에서 고친 글');
+      await panel.click(`${card} button:has-text("저장")`);
+      const a3 = await until(async () => (await sw<Saved[]>(e, 'list', rootPage)).find((c) => c.body === '패널에서 고친 글'), 4000);
+      check('패널에서 편집 — 본문이 바뀌고 기록이 쌓인다', !!a3 && a3.history.length === 2, JSON.stringify(a3?.history.length));
+      check('패널 카드에 고친 글이 보인다', !!(await until(() => panel.$(`${card} .body:has-text("패널에서 고친 글")`), 3000)));
+
+      // Esc 한 번 — 패널에서 켠 피커를 패널에서도, 페이지에서도 한 번에 끈다
+      await panel.click('#pick');
+      check('패널 피커 단추 — 피커가 켜진다', !!(await until(async () => (await state(e, id))?.picker, 3000)));
+      await panel.keyboard.press('Escape');
+      check('패널에서 Esc 한 번 — 피커가 꺼진다', !!(await until(async () => (await state(e, id))?.picker === false, 3000)));
+      await panel.click('#pick');
+      await until(async () => (await state(e, id))?.picker, 3000);
+      await page.keyboard.press('Escape');
+      check('페이지에서 Esc 한 번 — 피커가 꺼진다', (await state(e, id))?.picker === false);
+
+      // 프로젝트 — 처음 단 Comment 로 사이트 이름 프로젝트가 저절로 생긴다
+      const s1 = await sw<{ projects: { id: string; name: string; rules: string[] }[] }>(e, 'settings');
+      const auto = s1.projects[0];
+      check('프로젝트가 저절로 — 사이트 이름 · 규칙은 사이트 전체', s1.projects.length === 1 && auto.name === host && auto.rules[0] === `${host}/` && a.project === auto.id, JSON.stringify(s1.projects));
+
+      // 새 프로젝트 — 규칙 '/index.html'. 그 페이지에서 단 Comment 와 노트는 거기로
+      await panel.click('#p-new');
+      await panel.fill('#p-name', '인덱스 화면');
+      await panel.fill('#p-rules', `${host}/index.html`);
+      await panel.click('#p-form button[type=submit]');
+      const s2 = await until(async () => {
+        const x = await sw<{ projects: { id: string; name: string }[] }>(e, 'settings');
+        return x.projects.length === 2 ? x : null;
+      }, 3000);
+      const mine = s2?.projects.find((p) => p.name === '인덱스 화면');
+      check('새 프로젝트 — 패널에서 만든다', !!mine);
+      if (!mine) return;
+      await page.goto(SITE + 'index.html', { waitUntil: 'load' });
+      await wait(1200);
+      await until(() => state(e, id), 5000);
+      check('패널 — 이 페이지가 어느 프로젝트로 가는지 보인다', !!(await until(() => panel.evaluate(() => document.getElementById('p-info')!.textContent!.includes('인덱스 화면')), 4000)), (await panel.textContent('#p-info')) ?? '');
+      const t2 = (await target(page)) ?? t;
+      await pick(t2.x, t2.y);
+      await page.keyboard.type('인덱스 Comment');
+      await page.keyboard.press('Control+Enter');
+      const idxPage = origin + '/index.html';
+      const b = await until(async () => (await sw<Saved[]>(e, 'list', idxPage))[0], 5000);
+      check('주소 규칙 — 그 페이지의 Comment 는 새 프로젝트로', b?.project === mine.id, b?.project);
+      await page.keyboard.press('Escape');
+
+      // 자유 노트 — 이 페이지
+      await panel.fill('#note', '인덱스 화면 정리\n- 표 머리 줄 높이');
+      await panel.press('#note', 'Tab');
+      const note = await until(async () => sw<{ body: string } | undefined>(e, 'note', idxPage), 3000);
+      check('자유 노트 — 페이지마다 저장', note?.body.startsWith('인덱스 화면 정리') === true, note?.body);
+
+      // 옮기기 — 사이트 프로젝트의 첫 Comment 를 카드에서 새 프로젝트로
+      await panel.selectOption('#project', auto.id);
+      await panel.click('.tab[data-view="project"]');
+      await until(() => panel.$(card), 3000);
+      await panel.selectOption(`${card} select.move`, mine.id);
+      const moved = await until(async () => (await sw<Saved[]>(e, 'list', rootPage)).find((c) => c.id === a.id && c.project === mine.id), 3000);
+      check('카드에서 프로젝트 옮기기 — 손으로 넣은 것으로', !!moved?.manual);
+
+      // 프로젝트 전체 보기 — 페이지마다 묶여 보인다
+      await panel.selectOption('#project', mine.id);
+      const heads = await until(async () => {
+        const n = await panel.$$eval('.group-head', (x) => x.length);
+        return n === 2 ? n : null;
+      }, 3000);
+      check('프로젝트 보기 — 페이지 둘(옮긴 것 · 규칙으로 든 것)', heads === 2, String(heads));
+
+      // 내보내기 — 이 프로젝트 하나 = 테라리움 파일 하나
+      const [dl] = await Promise.all([panel.waitForEvent('download', { timeout: 15000 }), panel.click('#p-export')]);
+      const file = join(tempDir('extexp'), dl.suggestedFilename());
+      await dl.saveAs(file);
+      check('내보낸 파일 이름 = 프로젝트 이름', dl.suggestedFilename() === '인덱스 화면.terr.html', dl.suggestedFilename());
+      const { doc, blobs } = parseManna(readFileSync(file, 'utf8'));
+      const anns = doc.screens.flatMap((x) => x.annotations);
+      check('내보낸 문서 — 화면 둘(URL 화면) · Comment 둘 · 노트', doc.meta.title === '인덱스 화면' && doc.screens.length === 2 && doc.screens.every((x) => x.versions[0].source?.mode === 'site') && anns.length === 2 && doc.screens.some((x) => x.notes.startsWith('인덱스 화면 정리')), JSON.stringify(doc.screens.map((x) => [x.title, x.annotations.length, x.notes.slice(0, 6)])));
+      check('내보낸 문서 — 달 때 찍은 화면이 들어 있다 · 확장 전용 필드는 빠진다', anns.every((x) => x.shot && blobs.has(x.shot.sha)) && anns.every((x) => !('project' in x) && !('page' in x)), String(blobs.size));
+      // 확장 없는 크롬으로 열면 — 프로그램 문서와 같이 캡처 모음으로 보인다
+      const { page: viewer, errors } = await openDoc(file, '받는사람', false);
+      const items = await until(async () => {
+        const n = (await viewer.$$('.gallery .gal-item')).length;
+        return n ? n : null;
+      }, 10000);
+      check('확장 없는 크롬에서 열린다 — 캡처 모음', !!items && errors.length === 0, `${items} · ${errors.join(' | ')}`);
+      check('패널 오류 없음', panelErrors.length === 0, panelErrors.join(' | '));
     },
   },
 ];
