@@ -3,6 +3,7 @@
  * 사이트 켜기/끄기 · 화면 찍기(captureVisibleTab) · 저장(IndexedDB) · 단축키 · 배지 · 녹화(tabCapture → offscreen) */
 import type { Clip } from '@core';
 import { MAX_W } from '@manna/stage/record';
+import { initSiteMenu } from './menu';
 import { allComments, commentsOf, deleteComment, getBlob, getComment, getNote, putBlob, putComment } from './db';
 import { originOf, pageKey, settings, sha256, subtree, type Draft, type ExtComment, type Group, type RecState, type ToContent, type ToOffscreen, type ToWorker } from './shared';
 
@@ -64,6 +65,17 @@ chrome.action.onClicked.addListener((tab) => {
   })();
 });
 
+initSiteMenu({
+  isEnabled: async (origin) => (await sites()).includes(origin),
+  enable: async (origin, tabId) => {
+    await enableSite(origin, tabId);
+    broadcast({ t: 'changed' });
+  },
+  disable: async (origin, tabId) => {
+    await disableSite(origin, tabId);
+    broadcast({ t: 'changed' });
+  },
+});
 chrome.runtime.onInstalled.addListener(() => void syncScripts());
 chrome.runtime.onStartup.addListener(() => void syncScripts());
 chrome.permissions.onAdded.addListener(() => void syncScripts());
@@ -125,11 +137,6 @@ async function removeGroup(id: string): Promise<void> {
   broadcast({ t: 'changed', page: g.page });
 }
 
-/** 예전 저장 모양(프로젝트 · 기본 이름 · 고정)을 걷는다 — Comment 는 그대로 페이지(링크)별로 보인다 */
-async function migrate(): Promise<void> {
-  await chrome.storage.local.remove(['projects', 'pin', 'user']);
-}
-chrome.runtime.onInstalled.addListener(() => void migrate());
 
 async function save(d: Draft): Promise<ExtComment> {
   const now = new Date().toISOString();

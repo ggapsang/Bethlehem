@@ -19,10 +19,12 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { join } from 'node:path';
 import { appSpecs } from './app.spec';
 import { docSpecs } from './doc.spec';
+import { extMemoSpecs } from './ext-memos.spec';
 import { extSpecs } from './ext.spec';
+import { menuSpecs } from './menu.spec';
 import { OUT, SITE, closeBrowser, inSpec, results, type Spec } from './lib';
 
-const all: Spec[] = [...docSpecs, ...appSpecs, ...extSpecs];
+const all: Spec[] = [...docSpecs, ...appSpecs, ...extSpecs, ...menuSpecs, ...extMemoSpecs];
 const args = process.argv.slice(2);
 
 function changedFiles(): string[] {

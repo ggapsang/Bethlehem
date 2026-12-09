@@ -16,18 +16,7 @@ function open(): Promise<IDBDatabase> {
         db.createObjectStore('blobs', { keyPath: 'sha' });
       }
       if (e.oldVersion < 2) db.createObjectStore('notes', { keyPath: 'page' });
-      // 3 — 프로젝트를 걷는다. Comment 는 페이지(링크)별로 보이고, 그룹은 링크 안에서 다시 만든다
-      if (e.oldVersion >= 1 && e.oldVersion < 3) {
-        const c = r.transaction!.objectStore('comments');
-        if (c.indexNames.contains('project')) c.deleteIndex('project');
-        c.openCursor().onsuccess = (ev) => {
-          const cur = (ev.target as IDBRequest<IDBCursorWithValue | null>).result;
-          if (!cur) return;
-          const { project: _p, manual: _m, home: _h, ...rest } = cur.value as Record<string, unknown>;
-          cur.update(rest);
-          cur.continue();
-        };
-      }
+      // 3 — 예전 Comment 의 project · manual 칸은 그대로 둔다(지우지 않는다). 내보낼 때 걷는다
     };
     r.onsuccess = () => ok(r.result);
     r.onerror = () => {

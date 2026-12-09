@@ -437,7 +437,8 @@ function fade(k: HTMLElement): void {
 }
 function traceKey(e: KeyboardEvent): void {
   if (!rec || e.type !== 'keydown' || /^(Control|Shift|Alt|Meta|CapsLock|Process|Unidentified)$/.test(e.key)) return;
-  const t = e.target as Element | null;
+  // shadow DOM 안의 칸도 — composedPath 의 첫 칸이 실제 입력 칸
+  const t = (e.composedPath()[0] ?? e.target) as Element | null;
   const secret = !!t && t.tagName === 'INPUT' && (t as HTMLInputElement).type === 'password';
   const text = e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey;
   const now = Date.now();

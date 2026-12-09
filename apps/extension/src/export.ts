@@ -17,8 +17,7 @@ import {
   type Runtime,
   type Screen,
 } from '@core';
-import { allNotes, commentsIn, getBlob } from './db';
-import { classify, pageKey, settings, type ExtComment, type Note, type Project } from './shared';
+import { getBlob } from './db';
 
 /** 확장에 저장된 Comment — 문서의 Annotation 에 페이지 · 주소 · 그룹(home)을 더한 것 */
 export type LinkComment = Annotation & { page: string; url: string; pageTitle?: string; home?: string };
@@ -165,8 +164,11 @@ export function buildLinkDoc(input: LinkInput, at = new Date().toISOString()): M
   const groups = flattenGroups(input.groups);
   if (groups.length) doc.meta.groups = groups;
   const known = new Set(groups.map((g) => g.id));
-  // home 이 없거나 `page:<페이지>`(그 페이지 자체) 거나 모르는 그룹이면 그룹 없음
-  const groupOf = (c: LinkComment) => (c.home && !c.home.startsWith('page:') && known.has(c.home) ? c.home : undefined);
+  // 그룹(group, 예전 home)이 없거나 `page:<페이지>`(그 페이지 자체) 거나 모르는 그룹이면 그룹 없음
+  const groupOf = (c: LinkComment) => {
+    const g = c.group ?? c.home;
+    return g && !g.startsWith('page:') && known.has(g) ? g : undefined;
+  };
 
   const screen = siteScreen('SCR-001', input.url || input.page, title, input.comments.map((c) => toAnnotation(c, groupOf(c), signature)), at);
   const memos = input.memos.filter((m) => m.title.trim() || m.body.trim());
@@ -212,47 +214,3 @@ export async function exportLink(input: LinkInput): Promise<ExportResult> {
 }
 
 /* ── 예전 프로젝트 단위 내보내기 — 사이드 패널이 exportLink 로 옮겨 가면 지운다 ───────── */
-
-interface PageGroup {
-  url: string;
-  title?: string;
-  comments: ExtComment[];
-  note?: Note;
-}
-
-/** @deprecated exportLink 를 쓴다. 이 프로젝트의 페이지들 — Comment 가 있는 페이지 + 노트만 있는 페이지 */
-export async function pagesOf(p: Project): Promise<PageGroup[]> {
-  const { projects } = await settings();
-  const map = new Map<string, PageGroup>();
-  for (const c of await commentsIn(p.id)) {
-    const g = map.get(c.page) ?? { url: c.url, comments: [] };
-    g.title ??= c.pageTitle;
-    g.comments.push(c);
-    map.set(c.page, g);
-  }
-  for (const n of await allNotes()) {
-    const g = map.get(n.page);
-    if (g) g.note = n;
-    else if (classify(n.url, projects)?.id === p.id) map.set(n.page, { url: n.url, title: n.pageTitle, comments: [], note: n });
-  }
-  return [...map.values()];
-}
-
-/** @deprecated exportLink 를 쓴다. 프로젝트 하나 → 문서 한 장(페이지마다 화면 하나) */
-export async function exportProject(p: Project): Promise<ExportResult> {
-  const pages = await pagesOf(p);
-  const { user } = await settings();
-  const doc = newDoc(p.name);
-  doc.meta.project = p.name;
-  const t = new Date().toISOString();
-  doc.screens = pages.map((g, i) => {
-    const url = g.comments[0]?.url ?? g.url;
-    const s = siteScreen(`SCR-${String(i + 1).padStart(3, '0')}`, url, g.title || g.note?.pageTitle || pathOf(pageKey(url)), g.comments.map((c) => toAnnotation(c)), t);
-    s.notes = g.note?.body ?? '';
-    return s;
-  });
-  touchAll(doc);
-  doc.changelog.push({ version: doc.meta.version, date: t, author: user || '', note: '크롬 확장에서 내보냄' });
-  const html = await pack(doc);
-  return { file: `${safe(p.name) || '테라리움'}.terr.html`, html, screens: doc.screens.length, comments: count(doc) };
-}
