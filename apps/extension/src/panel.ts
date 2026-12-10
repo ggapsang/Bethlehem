@@ -11,7 +11,7 @@ import { exportLink, lastVersion, nextVersion, recordVersion } from './export';
 import { foldedOf, setFolded } from './fold';
 import { foldMemos, memosOf, mountMemos } from './memos';
 import { orderOf, setOrder, sortBy } from './order';
-import { groupPath, pageKey, settings, shortUrl, type ExtComment, type Group, type RecState, type Settings, type ToContent, type ToWorker } from './shared';
+import { CHECK_OFF, CHECK_ON, groupPath, pageKey, setShowDone, settings, showDoneOf, shortUrl, type ExtComment, type Group, type RecState, type Settings, type ToContent, type ToWorker } from './shared';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const send = <T = unknown>(m: ToWorker): Promise<T> => chrome.runtime.sendMessage(m);
@@ -34,6 +34,8 @@ let shown: string[] = [];
 let homeOf = new Map<string, string | undefined>();
 let dragId: string | null = null;
 let dragFrom: Element | null = null;
+/** 완료한 Comment 도 보일지 — 이 링크 */
+let showDone = false;
 const closed = new Set<string>(JSON.parse(localStorage.getItem('closed') ?? '[]') as string[]);
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => {
@@ -104,6 +106,7 @@ async function render(): Promise<void> {
   if (!web) return void $('list').replaceChildren();
   folded = await foldedOf(page).catch(() => new Set<string>());
   const order = await orderOf(page).catch(() => [] as string[]);
+  showDone = await showDoneOf(page).catch(() => false);
   if (my !== seq) return;
   const title = tab?.title?.trim() || list.find((c) => c.pageTitle)?.pageTitle || shortUrl(page);
   $('l-title').textContent = title;
@@ -123,7 +126,9 @@ async function render(): Promise<void> {
   shown = sortBy(list.map((c) => c.id), order);
   const at = new Map(shown.map((id, i) => [id, i]));
   homeOf = new Map(list.map((c) => [c.id, c.group && known.has(c.group) ? c.group : undefined]));
-  const inGroup = (id: string | undefined) => list.filter((c) => homeOf.get(c.id) === id).sort((a, b) => at.get(a.id)! - at.get(b.id)!);
+  // 완료한 것은 "완료 보기" 일 때만 — 번호는 전체 차례 그대로 (프로그램과 같다)
+  const visible = showDone ? list : list.filter((c) => !c.done);
+  const inGroup = (id: string | undefined) => visible.filter((c) => homeOf.get(c.id) === id).sort((a, b) => at.get(a.id)! - at.get(b.id)!);
   const count = (id: string): number => inGroup(id).length + groups.filter((g) => g.parent === id).reduce((n, g) => n + count(g.id), 0);
 
   const tree = async (parent: string | undefined): Promise<HTMLElement[]> => {
@@ -142,11 +147,19 @@ async function render(): Promise<void> {
     URL.revokeObjectURL(v.url);
     media.delete(k);
   }
-  const all = list.length > 0 && list.every((c) => folded.has(c.id));
+  const all = visible.length > 0 && visible.every((c) => folded.has(c.id));
   const fa = $('fold-all');
-  fa.hidden = !list.length;
+  fa.hidden = !visible.length;
   fa.textContent = all ? '︾' : '︽';
   fa.title = all ? '모두 펴기' : '모두 접기';
+  // 완료 보기 — 완료한 것이 있을 때만
+  const doneN = list.filter((c) => c.done).length;
+  const dt = $('done-toggle');
+  dt.hidden = !doneN;
+  dt.classList.toggle('is-on', showDone);
+  dt.setAttribute('aria-pressed', String(showDone));
+  dt.title = showDone ? '완료 숨기기' : '완료 보기';
+  dt.innerHTML = `${CHECK_ON}<span>${doneN}</span>`;
 }
 
 /** 그룹 이름 받기 — Enter 로 넣고, Esc · 빈칸으로 그만 */
@@ -223,6 +236,7 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
   cardEl.dataset.id = c.id;
   const isFolded = folded.has(c.id) && editing !== c.id;
   cardEl.classList.toggle('is-folded', isFolded);
+  cardEl.classList.toggle('is-done', !!c.done);
   const head = el('div', 'card-head');
   const fold = el('button', 'btn icon fold', isFolded ? '▸' : '▾');
   fold.title = isFolded ? '펴기' : '접기';
@@ -233,7 +247,18 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
   };
   // 접으면 한 줄 — 제목, 없으면 본문 첫 줄
   const label = c.title || (isFolded ? (c.body.split('\n').find((x) => x.trim()) ?? '') : '');
-  head.append(fold, el('span', 'no', String(n)), el('span', `title${c.title ? '' : ' is-body'}`, label));
+  // 완료 — 동그라미. 체크하면 숨긴다(완료 보기로 다시 본다)
+  const check = el('button', `btn icon done-check${c.done ? ' is-on' : ''}`);
+  check.type = 'button';
+  check.innerHTML = c.done ? CHECK_ON : CHECK_OFF;
+  check.title = c.done ? '완료 풀기' : '완료';
+  check.setAttribute('aria-label', '완료');
+  check.setAttribute('aria-pressed', String(!!c.done));
+  check.onclick = (e) => {
+    e.stopPropagation();
+    void send({ t: 'done', id: c.id, on: !c.done });
+  };
+  head.append(fold, check, el('span', 'no', String(n)), el('span', `title${c.title ? '' : ' is-body'}`, label));
   cardEl.append(head);
   if (editing === c.id) {
     const title = el('input', 'field');
@@ -384,11 +409,16 @@ dropZone($('g-add').parentElement!, undefined);
 addEventListener('dragend', () => clearMarks());
 
 /* ── 녹화 · 피커 ──────────────────────────────────────────────────── */
-function showRec(r: RecState): void {
+const REC_IDLE = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5" fill="currentColor"/></svg>';
+const REC_ON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor"/></svg>';
+function showRec(r: { on: boolean }): void {
   const b = $('rec');
   b.classList.toggle('is-on', r.on);
-  b.textContent = r.on ? '■ 멈추기' : '● 녹화';
+  b.innerHTML = r.on ? REC_ON : REC_IDLE;
+  b.setAttribute('aria-label', r.on ? '녹화 멈추기' : '녹화');
+  b.title = r.on ? '녹화 멈추기 (Alt+Shift+R)' : '녹화 (Alt+Shift+R)';
 }
+showRec({ on: false });
 $('rec').onclick = async () => {
   say('');
   const r = await send<RecState | { error: string }>({ t: 'rec', tabId: tab?.id });
@@ -408,8 +438,12 @@ addEventListener('keydown', (e) => {
 });
 
 /* ── 그룹 ─────────────────────────────────────────────────────────── */
+$('done-toggle').onclick = async () => {
+  await setShowDone(page, !showDone);
+  await render();
+};
 $('fold-all').onclick = async () => {
-  const ids = (await commentsOf(page)).map((c) => c.id);
+  const ids = (await commentsOf(page)).filter((c) => showDone || !c.done).map((c) => c.id);
   const all = ids.length > 0 && ids.every((id) => folded.has(id));
   await setFolded(page, ids, !all);
   await foldMemos(!all);

@@ -303,6 +303,18 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
       broadcast({ t: 'changed', page: c.page });
       return next;
     }
+    case 'done': {
+      const c = await getComment(m.id);
+      if (!c || !!c.done === m.on) return c ?? null;
+      const at = new Date().toISOString();
+      const done = m.on ? { by: '', at } : undefined;
+      const next: ExtComment = { ...c, history: [...c.history, { at, by: '', field: 'done', from: c.done, to: done }], updatedAt: at };
+      if (done) next.done = done;
+      else delete next.done;
+      await putComment(next);
+      broadcast({ t: 'changed', page: c.page });
+      return next;
+    }
     case 'move': {
       const c = await getComment(m.id);
       if (!c) return null;

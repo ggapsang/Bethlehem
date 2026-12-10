@@ -65,6 +65,19 @@ main { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 12px; 
 .body { white-space: pre-wrap; word-break: break-word; }
 .acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .acts select { width: auto; max-width: 100%; flex: 1; }
+/* 머리 — 피커 · 녹화는 아이콘 */
+.btn.ico { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 28px; padding: 0; }
+.btn.ico svg { display: block; }
+.btn.ico.is-on { background: var(--accent); color: #fff; border-color: transparent; }
+.btn.ico.rec.is-on { background: var(--danger); }
+/* 완료 — 동그라미 체크 · 완료 보기 */
+.btn.icon.done-check { flex: none; display: inline-flex; align-items: center; padding: 0 2px; color: var(--text-2); align-self: center; }
+.btn.icon.done-check:hover, .btn.icon.done-check.is-on { color: var(--accent); background: transparent; }
+.card.is-done { opacity: .62; }
+.card.is-done .title { text-decoration: line-through; text-decoration-color: var(--text-2); }
+.done-toggle { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; }
+.done-toggle svg { width: 13px; height: 13px; }
+.done-toggle.is-on { color: var(--accent); }
 /* 끌어 놓기 — 카드 사이 선 · 그룹 머리 밝히기 */
 .card[draggable='true'] { cursor: grab; }
 .card.is-dragging { opacity: .45; }

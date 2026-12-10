@@ -25,6 +25,13 @@ const input = (signature?: string): LinkInput => ({
   signature,
 });
 
+// 완료 — 문서의 done 그대로 (프로그램이 완료로 연다)
+{
+  const dc = { ...c('z', ''), done: { by: '', at: t } };
+  const dd = parseManna(serializeManna(buildLinkDoc({ ...input(), comments: [dc] }, t), new Map(), { js: '', css: '' })).doc;
+  assert.deepEqual(dd.screens[0].annotations[0]?.done, { by: '', at: t });
+}
+
 const roundTrip = (i: LinkInput) => parseManna(serializeManna(buildLinkDoc(i, t), new Map(), { js: '', css: '' })).doc;
 
 // 서명 있음

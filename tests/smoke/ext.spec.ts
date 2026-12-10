@@ -23,7 +23,7 @@ function serve(dir: string): Promise<{ url: string; server: Server }> {
 const files = [/^packages\/core\/src\/types\.ts$/,/^apps\/extension\//, /^scripts\/build-extension\.ts$/, /^packages\/core\/src\/fingerprint\.ts$/, /^packages\/manna\/src\/stage\/record\.ts$/, /^tests\/smoke\/ext\.spec\.ts$/];
 
 type State = { page: string; comments: number; markers: number; picker: boolean; rec: boolean; pop: boolean; fields: string[]; buttons: { text: string; x: number; y: number }[]; imgs: number };
-type Saved = { id: string; title?: string; body: string; author: string; group?: string; history: unknown[]; anchor?: { fp: { tag: string }; region?: unknown }; shot?: { sha: string; w: number; h: number; box?: { x: number; y: number; w: number; h: number } }; clips?: { sha: string; ms: number; w: number; h: number }[]; images?: { sha: string; type: string; w: number; h: number; name?: string }[] };
+type Saved = { id: string; title?: string; body: string; author: string; group?: string; history: unknown[]; anchor?: { fp: { tag: string }; region?: unknown }; shot?: { sha: string; w: number; h: number; box?: { x: number; y: number; w: number; h: number } }; clips?: { sha: string; ms: number; w: number; h: number }[]; images?: { sha: string; type: string; w: number; h: number; name?: string }[]; done?: { by: string; at: string } };
 
 /** 서비스 워커에서 — 아이콘 · 단축키를 누를 수 없으므로 같은 함수를 직접 부른다 */
 const sw = <T>(e: ExtCtx, fn: string, ...a: unknown[]): Promise<T> =>
@@ -232,8 +232,8 @@ export const extSpecs: Spec[] = [
       panel.on('pageerror', (x) => panelErrors.push(x.message));
       const rootPage = origin + new URL(SITE).pathname;
       check('패널 — 지금 링크가 보인다(제목 · 주소)', !!(await until(() => panel.evaluate((p) => document.getElementById('l-path')!.textContent === p, `${host}/`), 5000)), (await panel.textContent('#l-path')) ?? '');
-      const head = await panel.$$eval('header .btn', (x) => x.map((b) => b.textContent!.trim()).join(','));
-      check('패널 머리 — 피커 · 녹화 · 내보내기', head === '피커,● 녹화,내보내기', head);
+      const head = await panel.evaluate(() => [...document.querySelectorAll('header .btn')].map((b) => b.textContent!.trim() || b.getAttribute('aria-label')).join(','));
+      check('패널 머리 — 피커 · 녹화는 아이콘(글 없음) · 내보내기', head === '피커,녹화,내보내기' && !!(await panel.$('#pick svg')) && !!(await panel.$('#rec svg')), head);
       check('패널 — 사이트 줄 · 프로젝트 · 기본 이름이 없다', !(await panel.$('#site, #project, #user, #pin, .tabs')));
 
       // 테마 — 기본은 테라리움. 머리의 아이콘(글 없음)을 누르면 예전 색(plain), 다시 누르면 테라리움. 다시 열어도 기억한다
@@ -412,6 +412,27 @@ export const extSpecs: Spec[] = [
         await page.bringToFront();
         const kept = await until(async () => { const v = await seen().catch(() => []); return v.length === 2 ? v : null; }, 5000);
         check('보이는 차례 — 다시 열어도 기억한다', JSON.stringify(kept) === JSON.stringify(after), JSON.stringify(kept));
+      }
+      // 완료 — 체크하면 숨긴다(번호는 그대로, 마커도 숨김). 완료 보기면 흐리게 보인다. 페이지 창에서 풀 수 있다
+      {
+        const no = await panel.textContent(`${card} .no`);
+        const marks0 = (await state(e, id))?.markers ?? -1;
+        await panel.click(`${card} .done-check`);
+        const dn = await until(async () => (await sw<Saved[]>(e, 'list', rootPage)).find((c) => c.id === a.id && !!c.done), 3000);
+        check('완료 — 저장 · 기록', !!dn && (dn.history as { field: string }[]).some((h) => h.field === 'done'), JSON.stringify(dn?.done));
+        check('완료 — 카드가 숨는다 · 완료 보기가 생긴다', !!(await until(async () => !(await panel.$(card)) && !!(await panel.$('#done-toggle:not([hidden])')), 3000)));
+        check('완료 — 페이지 마커도 숨는다', !!(await until(async () => ((await state(e, id))?.markers ?? 9) === marks0 - 1, 3000)), `${marks0} → ${(await state(e, id))?.markers}`);
+        await panel.click('#done-toggle');
+        check('완료 보기 — 흐리게 · 번호 그대로', !!(await until(() => panel.$(`${card}.is-done`), 3000)) && (await panel.textContent(`${card} .no`)) === no, `${no}`);
+        check('완료 보기 — 마커도 다시(흐리게)', !!(await until(async () => ((await state(e, id))?.markers ?? -1) === marks0, 3000)));
+        await e.sw.evaluate(([tid, cid]) => chrome.tabs.sendMessage(tid, { t: 'select', id: cid }), [id, a.id] as const);
+        const ck = await until(async () => (await state(e, id))?.buttons.find((b) => b.text === '완료'), 3000);
+        if (ck) await page.mouse.click(ck.x, ck.y);
+        const undone = await until(async () => (await sw<Saved[]>(e, 'list', rootPage)).find((c) => c.id === a.id && !c.done), 3000);
+        check('페이지 창에서 완료 풀기', !!ck && !!undone);
+        check('풀면 카드가 그대로 · 완료 보기는 숨는다', !!(await until(async () => !!(await panel.$(`${card}:not(.is-done)`)) && !!(await panel.$('#done-toggle[hidden]')), 3000)));
+        await page.keyboard.press('Escape');
+        await page.bringToFront();
       }
       await panel.click(`.group[data-id="${g1.id}"] > .group-head .name`);
       check('그룹 접기', !!(await until(() => panel.$(`.group.is-closed[data-id="${g1.id}"]`), 3000)));

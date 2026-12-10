@@ -28,6 +28,9 @@
   box-shadow: 0 0 0 1px rgb(0 0 0 / .45), 0 2px 6px rgb(0 0 0 / .35); transform: translate(-50%, -50%);
 }
 .marker.is-sel { background: var(--accent); }
+.marker.is-done { opacity: .55; text-decoration: line-through; }
+.btn.icon.done-check { display: inline-flex; align-items: center; padding: 0 2px; border-color: transparent; background: transparent; color: var(--text-2); }
+.btn.icon.done-check:hover, .btn.icon.done-check.is-on { color: var(--accent); }
 
 /* 작성 창 · 보기 창 */
 .pop {

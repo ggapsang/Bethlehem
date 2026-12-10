@@ -108,6 +108,7 @@ export type ToWorker =
   | { t: 'update'; id: string; title?: string; body?: string; images?: ImageRef[] }
   | { t: 'storeImage'; data: string; name?: string; w: number; h: number }
   | { t: 'move'; id: string; group: string | null }
+  | { t: 'done'; id: string; on: boolean }
   | { t: 'blob'; sha: string }
   | { t: 'rec'; tabId?: number }
   | { t: 'recState' }
@@ -142,4 +143,19 @@ export interface Settings {
 export async function settings(): Promise<Settings> {
   const s = await chrome.storage.local.get(['sites', 'groups', 'sig']);
   return { sites: (s.sites as string[]) ?? [], groups: (s.groups as Group[]) ?? [], sig: (s.sig as string) ?? '' };
+}
+
+/* 완료 — 프로그램과 같다: 지우지 않고 숨긴다, 번호는 그대로. "완료 보기" 는 링크마다 (chrome.storage.local showDone) */
+export const CHECK_OFF = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/></svg>';
+export const CHECK_ON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="M5 8.2l2 2 4-4.2" stroke="#fff" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+export async function showDoneOf(page: string): Promise<boolean> {
+  const r = await chrome.storage.local.get('showDone');
+  return !!((r.showDone as Record<string, boolean> | undefined) ?? {})[page];
+}
+export async function setShowDone(page: string, on: boolean): Promise<void> {
+  const r = await chrome.storage.local.get('showDone');
+  const all = { ...((r.showDone as Record<string, boolean> | undefined) ?? {}) };
+  if (on) all[page] = true;
+  else delete all[page];
+  await chrome.storage.local.set({ showDone: all });
 }

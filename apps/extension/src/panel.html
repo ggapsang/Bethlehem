@@ -5,8 +5,8 @@
 <link rel="stylesheet" href="panel.css" />
 <body>
   <header class="head">
-    <button class="btn" id="pick" title="피커 (Alt+Shift+C)">피커</button>
-    <button class="btn rec" id="rec" title="녹화 (Alt+Shift+R)">● 녹화</button>
+    <button class="btn ico" id="pick" title="피커 (Alt+Shift+C)" aria-label="피커"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5"/><path d="M8 1v3M8 12v3M1 8h3M12 8h3"/><circle cx="8" cy="8" r="1.2" fill="currentColor" stroke="none"/></svg></button>
+    <button class="btn ico rec" id="rec" title="녹화 (Alt+Shift+R)" aria-label="녹화"></button>
     <button class="btn primary" id="export">내보내기</button>
     <span class="grow"></span>
     <button class="theme" id="theme" type="button" title="테마" aria-label="테마"><span class="sw"><i></i></span></button>
@@ -34,6 +34,7 @@
       <span class="lbl">그룹</span>
       <button class="btn small" id="g-add" title="그룹 추가">+</button>
       <button class="btn icon" id="fold-all" type="button" title="모두 접기" hidden>︽</button>
+      <button class="btn icon done-toggle" id="done-toggle" type="button" title="완료 보기" aria-pressed="false" hidden></button>
       <span class="grow"></span>
       <button class="btn small" id="c-add">＋ Comment</button>
     </div>

@@ -10,6 +10,7 @@
  */
 import { fingerprint, resolve, stillMatches, styleProps, trailOf, type Region } from '@core';
 import { imageField, imagesView } from './attach';
+import { CHECK_OFF, CHECK_ON, showDoneOf } from './shared';
 import css from './content.css?inline';
 import { pageKey, type Draft, type ExtComment, type ToContent, type ToWorker } from './shared';
 
@@ -281,7 +282,19 @@ async function view(c: ExtComment, n: number): Promise<void> {
   const edit = el('button', 'btn icon', '편집');
   const del = el('button', 'btn icon', '지우기');
   const x = el('button', 'btn icon', '×');
-  head.append(el('span', '', `#${n}`), el('span', 'grow'), edit, del, x);
+  const check = el('button', `btn icon done-check${c.done ? ' is-on' : ''}`);
+  check.innerHTML = c.done ? CHECK_ON : CHECK_OFF;
+  check.title = c.done ? '완료 풀기' : '완료';
+  check.setAttribute('aria-label', '완료');
+  check.setAttribute('aria-pressed', String(!!c.done));
+  check.onclick = async () => {
+    await send({ t: 'done', id: c.id, on: !c.done });
+    await load();
+    // 완료하면 숨긴다 — 완료 보기일 때만 그대로 연다
+    if (!c.done && !showDone) closePop();
+    else select(c.id);
+  };
+  head.append(check, el('span', '', `#${n}`), el('span', 'grow'), edit, del, x);
   const body = el('div', 'pop-body');
   if (c.title) body.append(el('h3', 'v-title', c.title));
   body.append(el('div', 'v-meta', [c.author, when(c.createdAt)].filter(Boolean).join(' · ')));
@@ -327,6 +340,8 @@ async function view(c: ExtComment, n: number): Promise<void> {
 /* ── 마커 ─────────────────────────────────────────────────────────── */
 let page = pageKey(location.href);
 let list: ExtComment[] = [];
+/** 완료한 Comment 도 보일지 — 이 링크 (패널의 완료 보기) */
+let showDone = false;
 const found = new Map<string, Element>();
 const lastTry = new Map<string, number>();
 const markEls = new Map<string, HTMLElement>();
@@ -334,6 +349,7 @@ const markEls = new Map<string, HTMLElement>();
 async function load(): Promise<void> {
   if (!alive()) return off();
   list = await send<ExtComment[]>({ t: 'list', page }).catch(() => []);
+  showDone = await showDoneOf(page).catch(() => false);
   for (const id of [...markEls.keys()]) {
     if (list.some((c) => c.id === id)) continue;
     markEls.get(id)!.remove();
@@ -353,7 +369,13 @@ function place(): void {
   const now = performance.now();
   list.forEach((c, i) => {
     const a = c.anchor;
-    if (!a || c.done) return;
+    if (!a) return;
+    // 완료 — 숨긴다. 완료 보기면 흐리게
+    if (c.done && !showDone) {
+      const old = markEls.get(c.id);
+      if (old) old.style.display = 'none';
+      return;
+    }
     let t = found.get(c.id);
     if (!t || !t.isConnected || !stillMatches(a.fp, t)) {
       t = undefined;
@@ -380,6 +402,7 @@ function place(): void {
     m.textContent = String(i + 1);
     m.title = c.title ?? '';
     m.classList.toggle('is-sel', selected === c.id);
+    m.classList.toggle('is-done', !!c.done);
     const r = t ? targetRect(t, a.region) : null;
     const shown = !!r && (r.width > 0 || r.height > 0) && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
     m.style.display = shown ? 'flex' : 'none';
@@ -490,7 +513,7 @@ function popState(): { fields: string[]; buttons: { text: string; x: number; y: 
     e.classList.contains('title-in') ? 'title' : e.tagName === 'TEXTAREA' ? 'body' : 'field');
   const buttons = Array.from(pop.querySelectorAll('button'), (e) => {
     const r = e.getBoundingClientRect();
-    return { text: e.textContent ?? '', x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    return { text: e.textContent?.trim() || (e.getAttribute('aria-label') ?? ''), x: r.left + r.width / 2, y: r.top + r.height / 2 };
   });
   return { fields, buttons, imgs: pop.querySelectorAll('img').length };
 }
@@ -545,3 +568,8 @@ function off(): void {
 const me: Self = { off };
 w.__terrExt = me;
 void load();
+
+// 패널에서 완료 보기를 바꾸면 마커도 따른다
+chrome.storage.onChanged.addListener((ch, area) => {
+  if (area === 'local' && ch.showDone && alive()) void load();
+});
