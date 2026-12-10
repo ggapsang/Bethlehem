@@ -322,7 +322,7 @@ export const extSpecs: Spec[] = [
       const whole = await until(async () => (await sw<Saved[]>(e, 'list', rootPage)).find((c) => c.title === '화면 전체'), 5000);
       check('＋ Comment — 대상 없이 저장 · 화면을 찍지 않는다', !!whole && !whole.anchor && !whole.shot && whole.author === '', JSON.stringify(whole?.shot));
       check('＋ Comment — 카드에 찍은 화면이 없다', !(await panel.$(`.card[data-id="${whole?.id}"] .shot`)));
-      check('＋ Comment — 카드에 화면 전체 표시', !!(await until(() => panel.$(`.card[data-id="${whole?.id}"] .tag:has-text("화면 전체")`), 3000)));
+      check('＋ Comment — 대상 없이 저장 · 카드에 따로 붙는 표시 없음', !whole?.anchor && !!(await until(() => panel.$(`.card[data-id="${whole?.id}"]`), 3000)) && !(await panel.$(`.card[data-id="${whole?.id}"] .tag`)));
       check('＋ Comment — 이미지가 저장된다', whole?.images?.length === 1 && whole.images[0].type === 'image/png' && whole.images[0].w > 0, JSON.stringify(whole?.images));
       const wcard = `.card[data-id="${whole?.id}"]`;
       check('패널 카드에 이미지가 보인다', !!(await until(() => panel.$eval(`${wcard} .terr-att-view img`, (i) => (i as HTMLImageElement).naturalWidth > 0).catch(() => false), 5000)));
@@ -392,6 +392,27 @@ export const extSpecs: Spec[] = [
       const moved = await until(async () => (await sw<Saved[]>(e, 'list', rootPage)).find((c) => c.id === a.id && c.group === g2.id), 3000);
       check('옮기기 — 하위 그룹으로', !!moved);
       check('옮긴 카드가 하위 그룹 안에 보인다', !!(await until(() => panel.$(`.group[data-id="${g2.id}"] ${card}`), 3000)));
+
+      // 끌어 놓기 — 카드를 그룹 머리에 놓으면 그 그룹으로, 카드 위에 놓으면 보이는 차례만 바뀐다(번호는 그대로)
+      if (whole) {
+        const wc = `.card[data-id="${whole.id}"]`;
+        const grip = { x: 4, y: 4 };
+        await panel.dragAndDrop(wc, `.group[data-id="${g1.id}"] > .group-head`, { sourcePosition: grip });
+        const d1 = await until(async () => (await sw<Saved[]>(e, 'list', rootPage)).find((c) => c.id === whole.id && c.group === g1.id), 3000);
+        check('끌어 놓기 — 그룹 머리에 놓으면 그 그룹으로', !!d1 && !!(await until(() => panel.$(`.group[data-id="${g1.id}"] > .group-body > ${wc}`), 3000)));
+        await panel.dragAndDrop(wc, `.group[data-id="${g2.id}"] > .group-head`, { sourcePosition: grip });
+        await until(async () => (await sw<Saved[]>(e, 'list', rootPage)).find((c) => c.id === whole.id && c.group === g2.id), 3000);
+        const seen = () => panel.evaluate((q) => [...document.querySelectorAll(q)].map((c) => `${(c as HTMLElement).dataset.id}:${c.querySelector('.no')?.textContent}`), `.group[data-id="${g2.id}"] > .group-body > .card`);
+        const before = await until(async () => { const v = await seen(); return v.length === 2 ? v : null; }, 3000);
+        check('하위 그룹 끝에 붙는다', before?.[1]?.startsWith(whole.id) === true, JSON.stringify(before));
+        await panel.dragAndDrop(wc, card, { sourcePosition: grip, targetPosition: { x: 10, y: 3 } });
+        const after = await until(async () => { const v = await seen(); return v[0]?.startsWith(whole.id) ? v : null; }, 3000);
+        check('끌어 놓기 — 카드 위에 놓으면 보이는 차례가 바뀐다 · 번호는 그대로', !!after && !!before && after[0] === before[1] && after[1] === before[0], JSON.stringify(after));
+        await panel.reload();
+        await page.bringToFront();
+        const kept = await until(async () => { const v = await seen().catch(() => []); return v.length === 2 ? v : null; }, 5000);
+        check('보이는 차례 — 다시 열어도 기억한다', JSON.stringify(kept) === JSON.stringify(after), JSON.stringify(kept));
+      }
       await panel.click(`.group[data-id="${g1.id}"] > .group-head .name`);
       check('그룹 접기', !!(await until(() => panel.$(`.group.is-closed[data-id="${g1.id}"]`), 3000)));
       await panel.click(`.group[data-id="${g1.id}"] > .group-head .name`);

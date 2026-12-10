@@ -3,12 +3,14 @@
  *   - 피커 · 녹화 · 내보내기(지금 링크 하나 → 테라리움 파일 하나: 버전 · 이름 넣기)
  *   - 지금 링크(origin + pathname)만 보인다: 메모 · 그룹(그룹 안에 그룹) · Comment 카드(편집 · 옮기기 · 지우기)
  *   - ＋ Comment — 피커 없이 화면 전체에 다는 Comment (화면을 찍지 않는다 — 비어 있는 Comment)
- *   - 메모 · 카드는 접을 수 있다 (링크마다 기억 — fold.ts) */
+ *   - 메모 · 카드는 접을 수 있다 (링크마다 기억 — fold.ts)
+ *   - 카드를 끌어 그룹에 넣고, 보이는 차례를 바꾼다 (번호는 그대로 — order.ts) */
 import { imageField, imagesView } from './attach';
 import { commentsOf, getBlob } from './db';
 import { exportLink, lastVersion, nextVersion, recordVersion } from './export';
 import { foldedOf, setFolded } from './fold';
 import { foldMemos, memosOf, mountMemos } from './memos';
+import { orderOf, setOrder, sortBy } from './order';
 import { groupPath, pageKey, settings, shortUrl, type ExtComment, type Group, type RecState, type Settings, type ToContent, type ToWorker } from './shared';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -27,6 +29,11 @@ let naming: string | null | undefined;
 let renaming: string | null = null;
 let memosFor = '';
 let seq = 0;
+/** 보이는 차례(이 링크의 Comment id) · Comment 마다 든 그룹 — 끌어 놓기에서 쓴다 */
+let shown: string[] = [];
+let homeOf = new Map<string, string | undefined>();
+let dragId: string | null = null;
+let dragFrom: Element | null = null;
 const closed = new Set<string>(JSON.parse(localStorage.getItem('closed') ?? '[]') as string[]);
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => {
@@ -96,9 +103,13 @@ async function render(): Promise<void> {
   $<HTMLButtonElement>('pick').disabled = !web;
   if (!web) return void $('list').replaceChildren();
   folded = await foldedOf(page).catch(() => new Set<string>());
+  const order = await orderOf(page).catch(() => [] as string[]);
   if (my !== seq) return;
-  $('l-title').textContent = tab?.title?.trim() || list.find((c) => c.pageTitle)?.pageTitle || shortUrl(page);
+  const title = tab?.title?.trim() || list.find((c) => c.pageTitle)?.pageTitle || shortUrl(page);
+  $('l-title').textContent = title;
+  $('l-title').title = title;
   $('l-path').textContent = shortUrl(page);
+  $('l-path').title = url;
   if (memosFor !== page) {
     memosFor = page;
     mountMemos($('memos'), page);
@@ -109,7 +120,10 @@ async function render(): Promise<void> {
   const groups = groupsHere();
   const known = new Set(groups.map((g) => g.id));
   const no = new Map(list.map((c, i) => [c.id, i + 1]));
-  const inGroup = (id: string | undefined) => list.filter((c) => (c.group && known.has(c.group) ? c.group : undefined) === id);
+  shown = sortBy(list.map((c) => c.id), order);
+  const at = new Map(shown.map((id, i) => [id, i]));
+  homeOf = new Map(list.map((c) => [c.id, c.group && known.has(c.group) ? c.group : undefined]));
+  const inGroup = (id: string | undefined) => list.filter((c) => homeOf.get(c.id) === id).sort((a, b) => at.get(a.id)! - at.get(b.id)!);
   const count = (id: string): number => inGroup(id).length + groups.filter((g) => g.parent === id).reduce((n, g) => n + count(g.id), 0);
 
   const tree = async (parent: string | undefined): Promise<HTMLElement[]> => {
@@ -176,6 +190,8 @@ async function groupBox(g: Group, n: number, inner: HTMLElement[]): Promise<HTML
   const body = el('div', 'group-body');
   body.append(...inner);
   box.append(head, body);
+  // 끌어 온 카드를 이 그룹 끝에 (접혀 있어도)
+  dropZone(box, g.id);
   head.onclick = () => {
     if (closed.has(g.id)) closed.delete(g.id);
     else closed.add(g.id);
@@ -218,7 +234,6 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
   // 접으면 한 줄 — 제목, 없으면 본문 첫 줄
   const label = c.title || (isFolded ? (c.body.split('\n').find((x) => x.trim()) ?? '') : '');
   head.append(fold, el('span', 'no', String(n)), el('span', `title${c.title ? '' : ' is-body'}`, label));
-  if (!c.anchor) head.append(el('span', 'tag', '화면 전체'));
   cardEl.append(head);
   if (editing === c.id) {
     const title = el('input', 'field');
@@ -251,6 +266,7 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
   // 카드를 누르면 페이지에서 그 Comment 를 연다 (화면 전체 Comment 는 화면 가운데에)
   head.style.cursor = 'pointer';
   head.onclick = () => void toTab({ t: 'select', id: c.id }).catch(() => {});
+  draggableCard(cardEl, c.id);
   if (isFolded) return cardEl;
   const edited = c.updatedAt !== c.createdAt ? ` · 고침 ${when(c.updatedAt)}` : '';
   cardEl.append(el('div', 'meta', [c.author, when(c.createdAt)].filter(Boolean).join(' · ') + edited));
@@ -279,6 +295,93 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
   };
   return cardEl;
 }
+
+/* ── 끌어 놓기 — 카드를 그룹에 넣고, 보이는 차례를 바꾼다 ─────────────── */
+const MARKS = ['drop-before', 'drop-after', 'drop-in'];
+function clearMarks(): void {
+  for (const e of document.querySelectorAll(MARKS.map((m) => '.' + m).join(','))) e.classList.remove(...MARKS);
+}
+function mark(e: Element, cls: string): void {
+  if (e.classList.contains(cls)) return;
+  clearMarks();
+  e.classList.add(cls);
+}
+/** id 를 group 으로 — before / after 카드 옆에, 둘 다 없으면 그 그룹 끝에 */
+async function dropTo(id: string, group: string | undefined, before?: string, after?: string): Promise<void> {
+  const ids = shown.filter((x) => x !== id);
+  let i: number;
+  if (before) i = ids.indexOf(before);
+  else if (after) i = ids.indexOf(after) + 1;
+  else {
+    const last = [...ids].reverse().find((x) => homeOf.get(x) === group);
+    i = last ? ids.indexOf(last) + 1 : ids.length;
+  }
+  ids.splice(i < 0 ? ids.length : i, 0, id);
+  await setOrder(page, ids);
+  if (homeOf.get(id) !== group) await send({ t: 'move', id, group: group ?? null });
+  else await render();
+}
+/** 카드 — 그 자체가 손잡이. 단추 · 입력 · 영상 · 그림에서 시작하면 끌지 않는다 */
+function draggableCard(cardEl: HTMLElement, id: string): void {
+  cardEl.draggable = true;
+  cardEl.addEventListener('pointerdown', (e) => (dragFrom = e.target as Element), true);
+  cardEl.ondragstart = (e) => {
+    if (e.target !== cardEl) return;
+    if (dragFrom?.closest('button, input, select, textarea, video, a, img, .terr-att-strip')) return e.preventDefault();
+    dragId = id;
+    e.dataTransfer?.setData('text/x-terr-comment', id);
+    if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+    cardEl.classList.add('is-dragging');
+  };
+  cardEl.ondragend = () => {
+    dragId = null;
+    cardEl.classList.remove('is-dragging');
+    clearMarks();
+  };
+  const side = (e: DragEvent) => {
+    const r = cardEl.getBoundingClientRect();
+    return e.clientY < r.top + r.height / 2;
+  };
+  cardEl.ondragover = (e) => {
+    if (!dragId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (dragId === id) return clearMarks();
+    mark(cardEl, side(e) ? 'drop-before' : 'drop-after');
+  };
+  cardEl.ondrop = (e) => {
+    if (!dragId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const from = dragId;
+    dragId = null;
+    clearMarks();
+    if (from === id) return;
+    const before = side(e);
+    void dropTo(from, homeOf.get(id), before ? id : undefined, before ? undefined : id);
+  };
+}
+/** 그룹 · 맨 위(그룹 없음) — 놓으면 그 끝에 */
+function dropZone(zone: HTMLElement, group: string | undefined, self = false): void {
+  zone.addEventListener('dragover', (e) => {
+    if (!dragId || (self && e.target !== zone)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    mark(zone, 'drop-in');
+  });
+  zone.addEventListener('drop', (e) => {
+    if (!dragId || (self && e.target !== zone)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const from = dragId;
+    dragId = null;
+    clearMarks();
+    void dropTo(from, group);
+  });
+}
+dropZone($('list'), undefined, true);
+dropZone($('g-add').parentElement!, undefined);
+addEventListener('dragend', () => clearMarks());
 
 /* ── 녹화 · 피커 ──────────────────────────────────────────────────── */
 function showRec(r: RecState): void {
