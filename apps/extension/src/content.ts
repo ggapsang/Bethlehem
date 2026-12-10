@@ -340,7 +340,6 @@ async function load(): Promise<void> {
     markEls.delete(id);
     found.delete(id);
   }
-  void send({ t: 'count', n: list.length }).catch(() => {});
   place();
 }
 

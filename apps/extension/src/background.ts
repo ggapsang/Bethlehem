@@ -334,10 +334,6 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
       return true;
     case 'blob':
       return dataUrl(m.sha);
-    case 'count':
-      if (sender.tab?.id != null && !(await recState()).on) await chrome.action.setBadgeText({ tabId: sender.tab.id, text: m.n ? String(m.n) : '' });
-      if (sender.tab?.id != null) await chrome.action.setBadgeBackgroundColor({ color: '#f86517' });
-      return true;
     case 'rec': {
       const tabId = m.tabId ?? sender.tab?.id ?? (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.id;
       if (tabId == null) return { error: '녹화할 탭이 없습니다.' };

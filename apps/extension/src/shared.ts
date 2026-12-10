@@ -109,7 +109,6 @@ export type ToWorker =
   | { t: 'storeImage'; data: string; name?: string; w: number; h: number }
   | { t: 'move'; id: string; group: string | null }
   | { t: 'blob'; sha: string }
-  | { t: 'count'; n: number }
   | { t: 'rec'; tabId?: number }
   | { t: 'recState' }
   | { t: 'enable'; origin: string; tabId?: number }
