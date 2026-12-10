@@ -117,6 +117,8 @@ export type ToWorker =
   | { t: 'addGroup'; page: string; name: string; parent?: string }
   | { t: 'renameGroup'; id: string; name: string }
   | { t: 'removeGroup'; id: string }
+  /** 그룹 옮기기 — parent 안으로(null = 맨 위), before / after 그룹 옆에. 둘 다 없으면 그 자리 끝 */
+  | { t: 'placeGroup'; id: string; parent: string | null; before?: string; after?: string }
   | { t: 'setSig'; sig: string };
 
 /** service worker · 패널 → content script */

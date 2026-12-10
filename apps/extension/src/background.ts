@@ -123,6 +123,34 @@ async function renameGroup(id: string, name: string): Promise<void> {
   await setGroups(list.map((x) => (x.id === id ? { ...x, name: name.trim().slice(0, 80) } : x)));
   broadcast({ t: 'changed', page: g.page });
 }
+/** 그룹을 옮긴다 — 차례(배열 차례 = 보이는 차례 = 문서 그룹 차례)와 위 그룹. 제 안(자기 · 하위)으로는 못 간다 */
+async function placeGroup(id: string, parent: string | null, before?: string, after?: string): Promise<boolean> {
+  const list = (await settings()).groups;
+  const g = list.find((x) => x.id === id);
+  if (!g) return false;
+  const up = parent ? list.find((x) => x.id === parent && x.page === g.page) : undefined;
+  if (parent && (!up || subtree(id, list).has(up.id))) return false;
+  const moved: Group = { ...g };
+  if (up) moved.parent = up.id;
+  else delete moved.parent;
+  const rest = list.filter((x) => x.id !== id);
+  const sib = (x: Group) => x.page === g.page && (x.parent ?? null) === (up?.id ?? null);
+  let i = -1;
+  if (before) i = rest.findIndex((x) => x.id === before && sib(x));
+  else if (after) {
+    const j = rest.findIndex((x) => x.id === after && sib(x));
+    i = j < 0 ? -1 : j + 1;
+  }
+  if (i < 0) {
+    let last = -1;
+    rest.forEach((x, k) => sib(x) && (last = k));
+    i = last < 0 ? rest.length : last + 1;
+  }
+  rest.splice(i, 0, moved);
+  await setGroups(rest);
+  broadcast({ t: 'changed', page: g.page });
+  return true;
+}
 /** 그룹과 안의 그룹을 지운다 — 든 Comment 는 지우지 않고 지운 그룹의 바깥으로 나온다 */
 async function removeGroup(id: string): Promise<void> {
   const list = (await settings()).groups;
@@ -338,6 +366,8 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
     case 'renameGroup':
       await renameGroup(m.id, m.name);
       return true;
+    case 'placeGroup':
+      return placeGroup(m.id, m.parent, m.before, m.after);
     case 'removeGroup':
       await removeGroup(m.id);
       return true;
@@ -363,4 +393,4 @@ chrome.runtime.onMessage.addListener((m: ToWorker & { to?: string }, sender, rep
 });
 
 /* 테스트(스모크)가 service worker 에서 부른다 — 아이콘 · 단축키를 누를 수 없으므로 */
-Object.assign(self, { __terr: { enableSite, disableSite, toggleRec, sites, list: commentsOf, all: allComments, note: getNote, settings, addGroup, save, putBlob } });
+Object.assign(self, { __terr: { enableSite, disableSite, toggleRec, sites, list: commentsOf, all: allComments, note: getNote, settings, addGroup, placeGroup, save, putBlob } });

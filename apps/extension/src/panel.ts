@@ -11,7 +11,7 @@ import { exportLink, lastVersion, nextVersion, recordVersion } from './export';
 import { foldedOf, setFolded } from './fold';
 import { foldMemos, memosOf, mountMemos } from './memos';
 import { orderOf, setOrder, sortBy } from './order';
-import { CHECK_OFF, CHECK_ON, groupPath, pageKey, setShowDone, settings, showDoneOf, shortUrl, type ExtComment, type Group, type RecState, type Settings, type ToContent, type ToWorker } from './shared';
+import { CHECK_OFF, CHECK_ON, groupPath, pageKey, subtree, setShowDone, settings, showDoneOf, shortUrl, type ExtComment, type Group, type RecState, type Settings, type ToContent, type ToWorker } from './shared';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const send = <T = unknown>(m: ToWorker): Promise<T> => chrome.runtime.sendMessage(m);
@@ -34,6 +34,8 @@ let shown: string[] = [];
 let homeOf = new Map<string, string | undefined>();
 let dragId: string | null = null;
 let dragFrom: Element | null = null;
+/** 끌고 있는 그룹 — 카드 끌기(dragId)와 따로 */
+let dragGroup: string | null = null;
 /** 완료한 Comment 도 보일지 — 이 링크 */
 let showDone = false;
 const closed = new Set<string>(JSON.parse(localStorage.getItem('closed') ?? '[]') as string[]);
@@ -205,6 +207,7 @@ async function groupBox(g: Group, n: number, inner: HTMLElement[]): Promise<HTML
   box.append(head, body);
   // 끌어 온 카드를 이 그룹 끝에 (접혀 있어도)
   dropZone(box, g.id);
+  if (renaming !== g.id) draggableGroup(box, head, g);
   head.onclick = () => {
     if (closed.has(g.id)) closed.delete(g.id);
     else closed.add(g.id);
@@ -386,6 +389,55 @@ function draggableCard(cardEl: HTMLElement, id: string): void {
     void dropTo(from, homeOf.get(id), before ? id : undefined, before ? undefined : id);
   };
 }
+/** 그룹 머리 — 끌어서 차례를 바꾸고(위 · 아래 가장자리), 가운데에 놓으면 그 안으로. 제 안으로는 못 간다 */
+function draggableGroup(box: HTMLElement, head: HTMLElement, g: Group): void {
+  head.draggable = true;
+  head.addEventListener('pointerdown', (e) => (dragFrom = e.target as Element), true);
+  head.ondragstart = (e) => {
+    if (e.target !== head || dragFrom?.closest('button, input')) return e.preventDefault();
+    e.stopPropagation();
+    dragGroup = g.id;
+    e.dataTransfer?.setData('text/x-terr-group', g.id);
+    if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+    box.classList.add('is-dragging');
+  };
+  head.ondragend = () => {
+    dragGroup = null;
+    box.classList.remove('is-dragging');
+    clearMarks();
+  };
+  const zone = (e: DragEvent): 'drop-before' | 'drop-after' | 'drop-in' => {
+    const r = head.getBoundingClientRect();
+    const y = (e.clientY - r.top) / r.height;
+    return y < 0.25 ? 'drop-before' : y > 0.75 ? 'drop-after' : 'drop-in';
+  };
+  const blocked = () => !dragGroup || subtree(dragGroup, groupsHere()).has(g.id);
+  head.addEventListener('dragover', (e) => {
+    if (!dragGroup) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (blocked()) {
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+      return clearMarks();
+    }
+    mark(box, zone(e));
+  });
+  head.addEventListener('drop', (e) => {
+    if (!dragGroup) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const from = dragGroup;
+    const z = zone(e);
+    const bad = blocked();
+    dragGroup = null;
+    clearMarks();
+    if (bad) return;
+    if (z === 'drop-in') {
+      closed.delete(g.id);
+      void send({ t: 'placeGroup', id: from, parent: g.id });
+    } else void send({ t: 'placeGroup', id: from, parent: g.parent ?? null, ...(z === 'drop-before' ? { before: g.id } : { after: g.id }) });
+  });
+}
 /** 그룹 · 맨 위(그룹 없음) — 놓으면 그 끝에 */
 function dropZone(zone: HTMLElement, group: string | undefined, self = false): void {
   zone.addEventListener('dragover', (e) => {
@@ -406,6 +458,21 @@ function dropZone(zone: HTMLElement, group: string | undefined, self = false): v
 }
 dropZone($('list'), undefined, true);
 dropZone($('g-add').parentElement!, undefined);
+for (const [zone, self] of [[$('list'), true], [$('g-add').parentElement!, false]] as const) {
+  zone.addEventListener('dragover', (e) => {
+    if (!dragGroup || (self && e.target !== zone)) return;
+    e.preventDefault();
+    mark(zone, 'drop-in');
+  });
+  zone.addEventListener('drop', (e) => {
+    if (!dragGroup || (self && e.target !== zone)) return;
+    e.preventDefault();
+    const from = dragGroup;
+    dragGroup = null;
+    clearMarks();
+    void send({ t: 'placeGroup', id: from, parent: null });
+  });
+}
 addEventListener('dragend', () => clearMarks());
 
 /* ── 녹화 · 피커 ──────────────────────────────────────────────────── */

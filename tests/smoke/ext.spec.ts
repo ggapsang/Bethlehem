@@ -459,6 +459,34 @@ export const extSpecs: Spec[] = [
       await panel.click('#fold-all');
       check('모두 펴기', !!(await until(() => panel.evaluate(() => [...document.querySelectorAll('.card')].every((c) => !c.classList.contains('is-folded')) && !document.querySelector('.memo.is-folded')), 3000)));
 
+      // 그룹 끌기 — 가운데에 놓으면 그 안으로, 위 · 아래 가장자리면 차례만, 그룹 줄에 놓으면 맨 위로 꺼낸다. 제 안으로는 못 간다
+      await panel.click('#g-add');
+      await panel.fill('.name-in', '보류');
+      await panel.press('.name-in', 'Enter');
+      type G = { id: string; name: string; page: string; parent?: string };
+      const gs = async () => (await sw<{ groups: G[] }>(e, 'settings')).groups.filter((g) => g.page === rootPage);
+      const g3 = await until(async () => (await gs()).find((g) => g.name === '보류'), 3000);
+      check('그룹 하나 더 — 맨 위에', !!g3 && !g3.parent);
+      if (g3) {
+        const head = (gid: string) => `.group[data-id="${gid}"] > .group-head`;
+        const grip = { x: 4, y: 4 };
+        const mid = async (gid: string) => ({ x: 40, y: (await (await panel.$(head(gid)))!.boundingBox())!.height / 2 });
+        const top = () => panel.evaluate(() => [...document.querySelectorAll('#list > .group')].map((g) => (g as HTMLElement).dataset.id));
+        await panel.dragAndDrop(head(g3.id), head(g2.id), { sourcePosition: grip, targetPosition: await mid(g2.id) });
+        check('그룹 끌기 — 가운데에 놓으면 그 안으로', !!(await until(async () => (await gs()).find((g) => g.id === g3.id)?.parent === g2.id, 3000)));
+        await until(() => panel.$(`.group[data-id="${g2.id}"] .group[data-id="${g3.id}"]`), 3000);
+        await panel.dragAndDrop(head(g1.id), head(g3.id), { sourcePosition: grip, targetPosition: await mid(g3.id) });
+        await panel.waitForTimeout(500);
+        check('그룹 끌기 — 제 안(하위)으로는 못 간다', !(await gs()).find((g) => g.id === g1.id)?.parent);
+        await panel.dragAndDrop(head(g3.id), '#g-add', { sourcePosition: grip });
+        check('그룹 끌기 — 그룹 줄에 놓으면 맨 위 끝으로 꺼낸다', !!(await until(async () => { const g = (await gs()).find((x) => x.id === g3.id); return !!g && !g.parent && JSON.stringify(await top()) === JSON.stringify([g1.id, g3.id]); }, 3000)), JSON.stringify(await top()));
+        await panel.dragAndDrop(head(g3.id), head(g1.id), { sourcePosition: grip, targetPosition: { x: 40, y: 1 } });
+        check('그룹 끌기 — 위 가장자리에 놓으면 그 앞으로(차례)', !!(await until(async () => JSON.stringify(await top()) === JSON.stringify([g3.id, g1.id]), 3000)), JSON.stringify(await top()));
+        await panel.reload();
+        await page.bringToFront();
+        check('그룹 차례 — 다시 열어도 기억한다', !!(await until(async () => JSON.stringify(await top().catch(() => [])) === JSON.stringify([g3.id, g1.id]), 5000)));
+      }
+
       // 다른 링크 — 그 링크의 것만 (이 링크의 Comment · 그룹은 안 보인다)
       await page.goto(SITE + 'index.html', { waitUntil: 'load' });
       const other = await until(() => panel.evaluate(() => document.getElementById('l-path')!.textContent!.endsWith('/index.html') && document.querySelectorAll('.card, .group').length === 0), 5000);
@@ -479,7 +507,8 @@ export const extSpecs: Spec[] = [
       const anns = doc.screens.flatMap((x) => x.annotations);
       check('내보낸 문서 — URL 화면 하나 · Comment 둘 · 버전', doc.screens.length === 1 && doc.screens[0].versions[0].source?.mode === 'site' && anns.length === 2 && doc.meta.version === '0.1.0', JSON.stringify({ s: doc.screens.length, n: anns.length, v: doc.meta.version }));
       const dg = doc.meta.groups ?? [];
-      check('내보낸 문서 — 그룹 · Comment 의 그룹', dg.length === 2 && anns.find((x) => x.id === a.id)?.group === g2.id && dg.some((g) => g.id === g2.id), JSON.stringify(dg));
+      check('내보낸 문서 — 그룹 · Comment 의 그룹', dg.length === 3 && anns.find((x) => x.id === a.id)?.group === g2.id && dg.some((g) => g.id === g2.id), JSON.stringify(dg));
+      check('내보낸 문서 — 그룹 차례 = 보이는 차례(위 그룹 다음 그 안)', !!g3 && dg.map((g) => g.id).join() === [g3.id, g1.id, g2.id].join() && dg[2]?.name === '상태 표 › 지적', JSON.stringify(dg.map((g) => g.name)));
       check('내보낸 문서 — 화면 전체 Comment 는 대상 없이', anns.some((x) => x.title === '화면 전체' && !x.anchor));
       const wi = anns.find((x) => x.title === '화면 전체')?.images ?? [];
       check('내보낸 문서 — 붙인 이미지와 그 파일이 들어 있다', wi.length === 1 && wi[0].sha === whole?.images?.[0]?.sha && blobs.has(wi[0].sha), JSON.stringify(wi));

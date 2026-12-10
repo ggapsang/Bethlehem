@@ -121,7 +121,20 @@ function flattenGroups(groups: LinkGroup[]): CommentGroup[] {
     }
     return chain.join(' › ');
   };
-  return groups.map((g) => ({ id: g.id, name: nameOf(g) }));
+  const out: LinkGroup[] = [];
+  const seen = new Set<string>();
+  const walk = (parent: string | undefined): void => {
+    for (const g of groups) {
+      const up = g.parent && byId.has(g.parent) ? g.parent : undefined;
+      if (up !== parent || seen.has(g.id)) continue;
+      seen.add(g.id);
+      out.push(g);
+      walk(g.id);
+    }
+  };
+  walk(undefined);
+  for (const g of groups) if (!seen.has(g.id)) out.push(g);
+  return out.map((g) => ({ id: g.id, name: nameOf(g) }));
 }
 
 function siteScreen(id: string, url: string, title: string, annotations: Annotation[], at: string): Screen {
