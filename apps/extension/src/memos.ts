@@ -170,7 +170,7 @@ function wrap(mark: string): StateCommand {
 const CSS = `
 /* 카드형(시안 A) — 흰 카드 머리에 탭이 붙고, 고른 탭 아래 잎색 줄. 색은 패널 변수(테라리움이 기본) */
 .memo { --memo-card: var(--card, var(--bg, #FFFFFF)); --memo-head: var(--bg-2, #F5F5F4); --memo-line: var(--border, #E7E5E4); --memo-soft: var(--bg-2, #F5F5F4);
-  display: flex; flex-direction: column; background: var(--memo-card); border: 1px solid var(--memo-line); border-radius: 12px; overflow: hidden; }
+  display: flex; flex-direction: column; background: var(--memo-card); border: 1px solid var(--memo-line); border-radius: 6px; overflow: hidden; }
 :root[data-theme="terrarium"] .memo { --memo-head: var(--bg); --memo-soft: var(--bg); }
 .memo-tabs { display: flex; align-items: stretch; min-height: 34px; background: var(--memo-head); border-bottom: 1px solid var(--memo-line); overflow-x: auto; scrollbar-width: none; }
 .memo.is-folded .memo-tabs { border-bottom: 0; }
@@ -209,12 +209,12 @@ const CSS = `
 .memo-editor .cm-h1 { font-size: 15px; padding-bottom: 3px; }
 .memo-editor .cm-h2 { font-size: 14px; padding-bottom: 2px; }
 .memo-editor .cm-h3 { font-size: 13px; }
-.memo-editor .cm-quote { background: var(--memo-soft); color: var(--text-2, #57534E); margin: 0 16px; padding: 3px 10px; border-radius: 8px; }
+.memo-editor .cm-quote { background: var(--memo-soft); color: var(--text-2, #57534E); margin: 0 16px; padding: 3px 10px; border-radius: 4px; }
 .memo-editor .cm-codeblock { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; background: var(--memo-soft); }
 .memo-editor .cm-fence { line-height: 8px; font-size: 1px; }
 .memo-editor .cm-bullet { display: inline-block; width: 13px; font-size: 0; vertical-align: middle; }
 .memo-editor .cm-bullet::before { content: ''; display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: var(--accent, #F86517); vertical-align: middle; }
-.memo-editor .cm-task { appearance: none; -webkit-appearance: none; box-sizing: border-box; width: 15px; height: 15px; margin: 0 8px 0 0; vertical-align: -2px; border: 1.5px solid var(--text-2, #9BA894); border-radius: 5px; background: var(--memo-card) center / 9px 9px no-repeat; cursor: pointer; opacity: .85; }
+.memo-editor .cm-task { appearance: none; -webkit-appearance: none; box-sizing: border-box; width: 15px; height: 15px; margin: 0 8px 0 0; vertical-align: -2px; border: 1.5px solid var(--text-2, #9BA894); border-radius: 3px; background: var(--memo-card) center / 9px 9px no-repeat; cursor: pointer; opacity: .85; }
 .memo-editor .cm-task:checked { background-color: var(--accent, #F86517); border-color: var(--accent, #F86517); opacity: 1;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M1.5 5.2 4 7.6 8.6 2.6' fill='none' stroke='%23fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
 .memo-editor .cm-done { color: var(--text-2, #57534E); text-decoration: line-through; text-decoration-color: var(--text-2, #57534E); }
