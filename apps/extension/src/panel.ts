@@ -2,17 +2,22 @@
 /* 테라리움 확장 — 사이드 패널
  *   - 피커 · 녹화 · 내보내기(지금 링크 하나 → 테라리움 파일 하나: 버전 · 이름 넣기)
  *   - 지금 링크(origin + pathname)만 보인다: 메모 · 그룹(그룹 안에 그룹) · Comment 카드(편집 · 옮기기 · 지우기)
- *   - ＋ Comment — 피커 없이 화면 전체에 다는 Comment (보이는 화면을 찍어 둔다) */
+ *   - ＋ Comment — 피커 없이 화면 전체에 다는 Comment (화면을 찍지 않는다 — 비어 있는 Comment)
+ *   - 메모 · 카드는 접을 수 있다 (링크마다 기억 — fold.ts) */
 import { imageField, imagesView } from './attach';
 import { commentsOf, getBlob } from './db';
 import { exportLink, lastVersion, nextVersion, recordVersion } from './export';
-import { memosOf, mountMemos } from './memos';
+import { foldedOf, setFolded } from './fold';
+import { foldMemos, memosOf, mountMemos } from './memos';
 import { groupPath, pageKey, settings, shortUrl, type ExtComment, type Group, type RecState, type Settings, type ToContent, type ToWorker } from './shared';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const send = <T = unknown>(m: ToWorker): Promise<T> => chrome.runtime.sendMessage(m);
 const toTab = (m: ToContent) => (tab?.id == null ? Promise.reject(new Error('no tab')) : chrome.tabs.sendMessage(tab.id, m));
-const urls: string[] = [];
+/** 찍은 화면 · 녹화 클립 — 다시 그려도 같은 요소를 쓴다 (영상이 다시 불러와지며 돌지 않게). 키 = 종류:sha */
+const media = new Map<string, { url: string; node: HTMLImageElement | HTMLVideoElement }>();
+let used = new Set<string>();
+let folded = new Set<string>();
 let tab: chrome.tabs.Tab | undefined;
 let page = '';
 let s: Settings = { sites: [], groups: [], sig: '' };
@@ -34,12 +39,33 @@ const say = (text: string, err = false) => {
   $('msg').textContent = text;
   $('msg').classList.toggle('is-err', err);
 };
-async function blobUrl(sha: string): Promise<string | null> {
+/** 그림 · 영상 요소 — 앞서 그린 것이 있으면 그대로 옮겨 쓴다. 다른 그리기가 시작됐으면 null */
+async function mediaNode<K extends 'img' | 'video'>(kind: K, sha: string, my: number): Promise<HTMLElementTagNameMap[K] | null> {
+  const key = `${kind}:${sha}`;
+  const hit = media.get(key);
+  if (my !== seq) return null;
+  if (hit && !used.has(key)) {
+    used.add(key);
+    return hit.node as HTMLElementTagNameMap[K];
+  }
   const b = await getBlob(sha);
-  if (!b) return null;
-  const u = URL.createObjectURL(b.data);
-  urls.push(u);
-  return u;
+  if (!b || my !== seq) return null;
+  const url = URL.createObjectURL(b.data);
+  const node = el(kind);
+  node.src = url;
+  if (node instanceof HTMLVideoElement) {
+    node.controls = true;
+    node.muted = true;
+    node.loop = true;
+  }
+  if (used.has(key)) {
+    // 같은 그림이 한 번 더 — 따로 하나 (기억해 두지 않는다)
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    return node;
+  }
+  used.add(key);
+  media.set(key, { url, node });
+  return node;
 }
 const when = (iso: string) => new Date(iso).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const isWeb = (u: string) => /^https?:/.test(u);
@@ -69,6 +95,8 @@ async function render(): Promise<void> {
   $<HTMLButtonElement>('export').disabled = !web;
   $<HTMLButtonElement>('pick').disabled = !web;
   if (!web) return void $('list').replaceChildren();
+  folded = await foldedOf(page).catch(() => new Set<string>());
+  if (my !== seq) return;
   $('l-title').textContent = tab?.title?.trim() || list.find((c) => c.pageTitle)?.pageTitle || shortUrl(page);
   $('l-path').textContent = shortUrl(page);
   if (memosFor !== page) {
@@ -77,7 +105,7 @@ async function render(): Promise<void> {
   }
 
   // 그룹 나무 — 번호는 이 링크 안의 단 차례 (마커와 같다)
-  urls.splice(0).forEach((u) => URL.revokeObjectURL(u));
+  used = new Set();
   const groups = groupsHere();
   const known = new Set(groups.map((g) => g.id));
   const no = new Map(list.map((c, i) => [c.id, i + 1]));
@@ -88,12 +116,23 @@ async function render(): Promise<void> {
     const out: HTMLElement[] = [];
     if (naming !== undefined && (naming ?? undefined) === parent) out.push(nameInput('', (name) => send({ t: 'addGroup', page, name, ...(parent ? { parent } : {}) })));
     for (const g of groups.filter((x) => x.parent === parent)) out.push(await groupBox(g, count(g.id), await tree(g.id)));
-    for (const c of inGroup(parent)) out.push(await card(c, no.get(c.id)!, groups));
+    for (const c of inGroup(parent)) out.push(await card(c, no.get(c.id)!, groups, my));
     return out;
   };
   const out = await tree(undefined);
   if (my !== seq) return;
   $('list').replaceChildren(...out);
+  // 이번에 쓰지 않은 그림 · 영상은 놓는다
+  for (const [k, v] of media) {
+    if (used.has(k)) continue;
+    URL.revokeObjectURL(v.url);
+    media.delete(k);
+  }
+  const all = list.length > 0 && list.every((c) => folded.has(c.id));
+  const fa = $('fold-all');
+  fa.hidden = !list.length;
+  fa.textContent = all ? '︾' : '︽';
+  fa.title = all ? '모두 펴기' : '모두 접기';
 }
 
 /** 그룹 이름 받기 — Enter 로 넣고, Esc · 빈칸으로 그만 */
@@ -163,11 +202,22 @@ async function groupBox(g: Group, n: number, inner: HTMLElement[]): Promise<HTML
 }
 
 /** Comment 카드 — 편집 · 그룹 옮기기 · 지우기 */
-async function card(c: ExtComment, n: number, groups: Group[]): Promise<HTMLElement> {
+async function card(c: ExtComment, n: number, groups: Group[], my: number): Promise<HTMLElement> {
   const cardEl = el('article', 'card');
   cardEl.dataset.id = c.id;
+  const isFolded = folded.has(c.id) && editing !== c.id;
+  cardEl.classList.toggle('is-folded', isFolded);
   const head = el('div', 'card-head');
-  head.append(el('span', 'no', String(n)), el('span', 'title', c.title ?? ''));
+  const fold = el('button', 'btn icon fold', isFolded ? '▸' : '▾');
+  fold.title = isFolded ? '펴기' : '접기';
+  fold.onclick = async (e) => {
+    e.stopPropagation();
+    await setFolded(page, [c.id], !isFolded);
+    void render();
+  };
+  // 접으면 한 줄 — 제목, 없으면 본문 첫 줄
+  const label = c.title || (isFolded ? (c.body.split('\n').find((x) => x.trim()) ?? '') : '');
+  head.append(fold, el('span', 'no', String(n)), el('span', `title${c.title ? '' : ' is-body'}`, label));
   if (!c.anchor) head.append(el('span', 'tag', '화면 전체'));
   cardEl.append(head);
   if (editing === c.id) {
@@ -201,16 +251,15 @@ async function card(c: ExtComment, n: number, groups: Group[]): Promise<HTMLElem
   // 카드를 누르면 페이지에서 그 Comment 를 연다 (화면 전체 Comment 는 화면 가운데에)
   head.style.cursor = 'pointer';
   head.onclick = () => void toTab({ t: 'select', id: c.id }).catch(() => {});
+  if (isFolded) return cardEl;
   const edited = c.updatedAt !== c.createdAt ? ` · 고침 ${when(c.updatedAt)}` : '';
   cardEl.append(el('div', 'meta', [c.author, when(c.createdAt)].filter(Boolean).join(' · ') + edited));
   if (c.body) cardEl.append(el('div', 'body', c.body));
   if (c.images?.length) cardEl.append(imagesView(c.images, document));
   if (c.shot) {
-    const u = await blobUrl(c.shot.sha);
-    if (u) {
+    const img = await mediaNode('img', c.shot.sha, my);
+    if (img) {
       const sh = el('div', 'shot');
-      const img = el('img');
-      img.src = u;
       sh.append(img);
       if (c.shot.box) {
         const b = el('i');
@@ -221,13 +270,8 @@ async function card(c: ExtComment, n: number, groups: Group[]): Promise<HTMLElem
     }
   }
   for (const clip of c.clips ?? []) {
-    const u = await blobUrl(clip.sha);
-    if (!u) continue;
-    const v = el('video');
-    v.src = u;
-    v.controls = true;
-    v.muted = true;
-    v.loop = true;
+    const v = await mediaNode('video', clip.sha, my);
+    if (!v) continue;
     cardEl.append(v, el('div', 'meta', `${(clip.ms / 1000).toFixed(1)}초 · ${clip.w}×${clip.h}`));
   }
   const acts = el('div', 'acts');
@@ -273,6 +317,13 @@ addEventListener('keydown', (e) => {
 });
 
 /* ── 그룹 ─────────────────────────────────────────────────────────── */
+$('fold-all').onclick = async () => {
+  const ids = (await commentsOf(page)).map((c) => c.id);
+  const all = ids.length > 0 && ids.every((id) => folded.has(id));
+  await setFolded(page, ids, !all);
+  await foldMemos(!all);
+  await render();
+};
 $('g-add').onclick = () => {
   naming = null;
   void render();
@@ -389,19 +440,24 @@ chrome.tabs.onUpdated.addListener((_id, info, t) => {
 });
 
 /* ── 테마 — 아이콘을 누르면 기본 ↔ 테라리움 ─────────────────────────── */
-type Theme = 'default' | 'terrarium';
+// 기본은 테라리움. 'plain' 만 예전 색 — 예전에 저장된 'default' 는 테라리움으로 읽는다
+type Theme = 'terrarium' | 'plain';
+const themeOf = (v: unknown): Theme => (v === 'plain' ? 'plain' : 'terrarium');
 const setTheme = (t: Theme) => {
   if (t === 'terrarium') document.documentElement.dataset.theme = t;
   else delete document.documentElement.dataset.theme;
 };
-void chrome.storage.local.get('theme').then((r) => setTheme(r.theme === 'terrarium' ? 'terrarium' : 'default'));
+void chrome.storage.local.get('theme').then((r) => {
+  setTheme(themeOf(r.theme));
+  if (r.theme === 'default') void chrome.storage.local.set({ theme: 'terrarium' });
+});
 $('theme').onclick = () => {
-  const next: Theme = document.documentElement.dataset.theme === 'terrarium' ? 'default' : 'terrarium';
+  const next: Theme = document.documentElement.dataset.theme === 'terrarium' ? 'plain' : 'terrarium';
   setTheme(next);
   void chrome.storage.local.set({ theme: next });
 };
 chrome.storage.onChanged.addListener((ch, area) => {
-  if (area === 'local' && ch.theme) setTheme(ch.theme.newValue === 'terrarium' ? 'terrarium' : 'default');
+  if (area === 'local' && ch.theme) setTheme(themeOf(ch.theme.newValue));
 });
 
 void send<RecState>({ t: 'recState' }).then(showRec);

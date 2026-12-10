@@ -1,12 +1,11 @@
 <!doctype html>
-<html lang="ko">
+<html lang="ko" data-theme="terrarium">
 <meta charset="utf-8" />
 <title>테라리움</title>
 <link rel="stylesheet" href="panel.css" />
 <body>
   <header class="head">
     <button class="theme" id="theme" type="button" title="테마"><img src="icon-64.png" alt="" /></button>
-    <strong>테라리움</strong>
     <span class="grow"></span>
     <button class="btn" id="pick" title="피커 (Alt+Shift+C)">피커</button>
     <button class="btn rec" id="rec" title="녹화 (Alt+Shift+R)">● 녹화</button>
@@ -34,6 +33,7 @@
     <div class="bar">
       <span class="lbl">그룹</span>
       <button class="btn small" id="g-add" title="그룹 추가">+</button>
+      <button class="btn icon" id="fold-all" type="button" title="모두 접기" hidden>︽</button>
       <span class="grow"></span>
       <button class="btn small" id="c-add">＋ Comment</button>
     </div>

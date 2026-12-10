@@ -36,7 +36,8 @@ function ClipVideo({ sha, type }: { sha: string; type: string }) {
 
 export function SiteGallery({ host, scr, v, hasCopy, copyLabel = '마지막 사본 보기', onCopy }: { host: Host; scr: Screen; v: ScreenVersion; hasCopy: boolean; copyLabel?: string; onCopy: () => void }) {
   rev.value;
-  const list = shownAnnotations.value.filter((a) => a.shot || (a.clips?.length ?? 0) > 0 || (a.images?.length ?? 0) > 0);
+  // 화면 전체 Comment(anchor 없음)는 찍은 것이 없어도 넣는다 — 크롬 확장의 ＋ Comment
+  const list = shownAnnotations.value.filter((a) => !a.anchor || a.shot || (a.clips?.length ?? 0) > 0 || (a.images?.length ?? 0) > 0);
   const rest = shownAnnotations.value.length - list.length;
   const gs = doc.value.meta.groups ?? [];
   const grouped = gs.length > 0 && groupView.value;

@@ -11,6 +11,7 @@ import { tags } from '@lezer/highlight';
 import { checkable, livePreview } from '@manna/ui/editor/livePreview';
 import { continueList, markdown } from '@manna/ui/editor/markdownLang';
 import { allNotes } from './db';
+import { foldedOf, setFolded } from './fold';
 
 export interface Memo {
   id: string;
@@ -144,6 +145,7 @@ function wrap(mark: string): StateCommand {
 const CSS = `
 .memo { display: flex; flex-direction: column; gap: 6px; }
 .memo-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.memo-fold { border: 0; background: none; color: var(--text-2, #57534E); font: inherit; font-size: 12px; line-height: 18px; width: 16px; padding: 2px 0; cursor: pointer; }
 .memo-tab { display: inline-flex; align-items: center; max-width: 100%; border: 1px solid var(--border, #E7E5E4); border-radius: 8px; background: transparent; }
 .memo-tab.is-on { border-color: var(--accent, #F86517); }
 .memo-name { border: 0; background: none; color: var(--text-2, #57534E); font-family: inherit; font-size: 12px; font-weight: 600; line-height: 18px; padding: 2px 8px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
@@ -194,6 +196,8 @@ interface Mounted {
   timer: number;
   /** 아직 저장하지 않은 본문 */
   pending: { page: string; id: string; body: string } | null;
+  /** 접힘 — 탭 줄만 보인다 */
+  folded: boolean;
 }
 const mounted = new Map<HTMLElement, Mounted>();
 /** 페이지마다 마지막에 고른 메모 */
@@ -280,9 +284,22 @@ function xButton(m: Mounted, memo: Memo): HTMLButtonElement {
 
 function draw(m: Mounted): void {
   destroyEditor(m);
-  const root = el('div', 'memo');
+  const root = el('div', `memo${m.folded ? ' is-folded' : ''}`);
   const row = el('div', 'memo-tabs');
   row.setAttribute('role', 'tablist');
+  if (m.list.length) {
+    const fold = el('button', 'memo-fold', m.folded ? '▸' : '▾');
+    fold.type = 'button';
+    fold.title = m.folded ? '펴기' : '접기';
+    fold.setAttribute('aria-expanded', String(!m.folded));
+    fold.onclick = () => {
+      flush(m);
+      m.folded = !m.folded;
+      void setFolded(m.page, ['memo'], m.folded);
+      draw(m);
+    };
+    row.append(fold);
+  }
   for (const memo of m.list) {
     const on = memo.id === m.cur;
     const tab = el('div', `memo-tab${on ? ' is-on' : ''}`);
@@ -322,7 +339,16 @@ function draw(m: Mounted): void {
       name.type = 'button';
       name.setAttribute('role', 'tab');
       name.setAttribute('aria-selected', String(on));
-      name.onclick = () => select(m, memo.id);
+      name.onclick = () => {
+        if (m.folded) {
+          m.folded = false;
+          void setFolded(m.page, ['memo'], false);
+          m.cur = memo.id;
+          lastPick.set(m.page, memo.id);
+          return draw(m);
+        }
+        select(m, memo.id);
+      };
       name.ondblclick = () => {
         select(m, memo.id);
         m.renaming = memo.id;
@@ -342,6 +368,7 @@ function draw(m: Mounted): void {
     if (mounted.get(m.host) !== m) return;
     m.list.push(memo);
     m.cur = memo.id;
+    if (m.folded) void setFolded(m.page, ['memo'], (m.folded = false));
     lastPick.set(m.page, memo.id);
     draw(m);
     m.view?.focus();
@@ -349,7 +376,7 @@ function draw(m: Mounted): void {
   row.append(add);
   root.append(row);
   const memo = m.list.find((x) => x.id === m.cur);
-  if (memo) root.append(editor(m, memo));
+  if (memo && !m.folded) root.append(editor(m, memo));
   m.host.replaceChildren(root);
 }
 
@@ -370,7 +397,7 @@ function select(m: Mounted, id: string): void {
     if (on) tab.append(xButton(m, memo));
   }
   root.querySelector('.memo-editor')?.remove();
-  root.append(editor(m, memo));
+  if (!m.folded) root.append(editor(m, memo));
 }
 
 const same = (a: Memo[], b: Memo[]) => a.length === b.length && a.every((x, i) => x.id === b[i]!.id && x.title === b[i]!.title && x.body === b[i]!.body);
@@ -405,16 +432,28 @@ export function mountMemos(host: HTMLElement, page: string): void {
   const old = mounted.get(host);
   if (old?.page === page && host.firstChild) return;
   if (old) destroyEditor(old);
-  const m: Mounted = { host, page, list: [], cur: null, renaming: null, view: null, timer: 0, pending: null };
+  const m: Mounted = { host, page, list: [], cur: null, renaming: null, view: null, timer: 0, pending: null, folded: false };
   mounted.set(host, m);
   host.replaceChildren();
   void (async () => {
     await migrateNotes().catch(() => 0);
     const list = await memosOf(page);
+    m.folded = (await foldedOf(page).catch(() => new Set<string>())).has('memo');
     if (mounted.get(host) !== m) return;
     m.list = list.map((x) => ({ ...x }));
     const last = lastPick.get(page);
     m.cur = m.list.some((x) => x.id === last) ? last! : (m.list[0]?.id ?? null);
     draw(m);
   })();
+}
+
+/** 메모 칸 모두 접기 · 펴기 — 패널의 "모두 접기" */
+export async function foldMemos(on: boolean): Promise<void> {
+  for (const m of mounted.values()) {
+    if (!m.host.isConnected || m.folded === on) continue;
+    flush(m);
+    m.folded = on;
+    if (m.list.length) draw(m);
+    await setFolded(m.page, ['memo'], on);
+  }
 }

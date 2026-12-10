@@ -236,21 +236,24 @@ export const extSpecs: Spec[] = [
       check('패널 머리 — 피커 · 녹화 · 내보내기', head === '피커,● 녹화,내보내기', head);
       check('패널 — 사이트 줄 · 프로젝트 · 기본 이름이 없다', !(await panel.$('#site, #project, #user, #pin, .tabs')));
 
-      // 테마 — 머리의 아이콘(글 없음)을 누르면 테라리움, 다시 누르면 기본. 다시 열어도 기억한다
+      // 테마 — 기본은 테라리움. 머리의 아이콘(글 없음)을 누르면 예전 색(plain), 다시 누르면 테라리움. 다시 열어도 기억한다
       const look = () => panel.evaluate(() => ({ t: document.documentElement.dataset.theme ?? '', bg: getComputedStyle(document.body).backgroundColor }));
-      const before = await look();
+      const stored = async () => (await e.sw.evaluate(() => chrome.storage.local.get('theme'))).theme as string | undefined;
+      const first = await look();
+      check('테마 — 처음은 테라리움(바탕 #EEF2EA)', first.t === 'terrarium' && first.bg === 'rgb(238, 242, 234)', JSON.stringify(first));
       check('테마 아이콘 — 글 없이 제목만', (await panel.$eval('#theme', (b) => b.textContent!.trim() === '' && b.getAttribute('title') === '테마' && !!b.querySelector('img[src="icon-64.png"]'))));
+      check('머리 — "테라리움" 글자가 없다(크롬 패널 제목과 겹친다)', !(await panel.$('header strong')) && !((await panel.textContent('header')) ?? '').includes('테라리움'));
       await panel.click('#theme');
-      const on = await look();
-      check('테마 — 누르면 테라리움(바탕 #EEF2EA)', on.t === 'terrarium' && on.bg === 'rgb(238, 242, 234)', JSON.stringify(on));
+      const plain = await look();
+      check('테마 — 누르면 예전 색', plain.t === '' && plain.bg !== first.bg && (await stored()) === 'plain', JSON.stringify(plain));
       await panel.reload();
       await page.bringToFront();
-      const kept = await until(async () => ((await look()).t === 'terrarium' ? look() : null), 3000);
-      check('테마 — 다시 열어도 기억한다', kept?.bg === 'rgb(238, 242, 234)', JSON.stringify(kept));
+      const kept = await until(async () => ((await look()).t === '' ? look() : null), 3000);
+      check('테마 — 다시 열어도 기억한다', kept?.bg === plain.bg, JSON.stringify(kept));
       await until(() => panel.evaluate((p) => document.getElementById('l-path')!.textContent === p, `${host}/`), 5000);
       await panel.click('#theme');
-      const off = await look();
-      check('테마 — 다시 누르면 기본', off.t === '' && off.bg === before.bg && (await e.sw.evaluate(() => chrome.storage.local.get('theme'))).theme === 'default', JSON.stringify(off));
+      const back = await look();
+      check('테마 — 다시 누르면 테라리움', back.t === 'terrarium' && back.bg === first.bg && (await stored()) === 'terrarium', JSON.stringify(back));
 
       const pick = async (x: number, y: number) => {
         await page.mouse.move(x, y);
@@ -302,7 +305,7 @@ export const extSpecs: Spec[] = [
       await page.keyboard.press('Escape');
       check('페이지에서 Esc 한 번 — 피커가 꺼진다', (await state(e, id))?.picker === false);
 
-      // ＋ Comment — 피커 없이 화면 전체에. 보이는 화면을 찍어 두고(박스 없음), 마커는 없다
+      // ＋ Comment — 피커 없이 화면 전체에. 화면을 찍지 않는다(비어 있는 Comment), 마커는 없다
       await panel.click('#c-add');
       await panel.press('#c-title', 'Escape');
       check('＋ Comment — Esc 로 닫힌다', await panel.$eval('#c-form', (f) => (f as HTMLElement).hidden));
@@ -314,7 +317,8 @@ export const extSpecs: Spec[] = [
       check('＋ Comment — 붙인 이미지가 썸네일로', !!(await until(() => panel.$('#c-form .terr-att-thumb img'), 5000)));
       await panel.press('#c-body', 'Control+Enter');
       const whole = await until(async () => (await sw<Saved[]>(e, 'list', rootPage)).find((c) => c.title === '화면 전체'), 5000);
-      check('＋ Comment — 대상 없이 저장 · 화면을 찍어 둔다(박스 없음)', !!whole && !whole.anchor && !!whole.shot?.sha && whole.shot.w > 100 && !whole.shot.box && whole.author === '', JSON.stringify(whole?.shot));
+      check('＋ Comment — 대상 없이 저장 · 화면을 찍지 않는다', !!whole && !whole.anchor && !whole.shot && whole.author === '', JSON.stringify(whole?.shot));
+      check('＋ Comment — 카드에 찍은 화면이 없다', !(await panel.$(`.card[data-id="${whole?.id}"] .shot`)));
       check('＋ Comment — 카드에 화면 전체 표시', !!(await until(() => panel.$(`.card[data-id="${whole?.id}"] .tag:has-text("화면 전체")`), 3000)));
       check('＋ Comment — 이미지가 저장된다', whole?.images?.length === 1 && whole.images[0].type === 'image/png' && whole.images[0].w > 0, JSON.stringify(whole?.images));
       const wcard = `.card[data-id="${whole?.id}"]`;
@@ -353,7 +357,14 @@ export const extSpecs: Spec[] = [
       }, 8000);
       check('＋ Comment — 페이지에 마커는 없다', st?.markers === 1, JSON.stringify(st));
 
-      // 그룹 — 이 링크 안에 이름 붙여 만들고, 그 안에 또
+      // 영상 카드 — 그룹을 만들어도 video 요소를 다시 만들지 않는다 (다시 불러오며 돌지 않게)
+      const vsha = 'f'.repeat(64);
+      await e.sw.evaluate((sha) => (self as unknown as { __terr: { putBlob: (b: unknown) => Promise<void> } }).__terr.putBlob({ sha, type: 'video/webm', data: new Blob([new Uint8Array([26, 69, 223, 163])], { type: 'video/webm' }) }), vsha);
+      const vc = await sw<Saved>(e, 'save', { url: SITE, page: rootPage, title: '녹화', body: '', clips: [{ id: 'clip1', sha: vsha, type: 'video/webm', ms: 1200, w: 320, h: 200, author: '', at: new Date().toISOString() }] });
+      const vsel = `.card[data-id="${vc.id}"] video`;
+      check('영상 카드 — video 가 보인다', !!(await until(() => panel.$(vsel), 5000)));
+      await panel.evaluate((q) => ((window as unknown as { __v: Element | null }).__v = document.querySelector(q)), vsel);
+
       await panel.click('#g-add');
       await panel.fill('.name-in', '상태 표');
       await panel.press('.name-in', 'Enter');
@@ -367,6 +378,9 @@ export const extSpecs: Spec[] = [
       check('그룹 안에 그룹', g2?.parent === g1.id, JSON.stringify(g2));
       if (!g2) return;
       await until(() => panel.$(`.group[data-id="${g1.id}"] .group[data-id="${g2.id}"]`), 3000);
+      check('그룹을 만들어도 같은 video 요소', await panel.evaluate((q) => { const v = document.querySelector(q); return !!v && v === (window as unknown as { __v: Element | null }).__v; }, vsel));
+      await panel.evaluate((cid) => chrome.runtime.sendMessage({ t: 'remove', id: cid }), vc.id);
+      await until(async () => !(await panel.$(vsel)), 3000);
 
       // 옮기기 — 카드의 고르기 "상태 표 › 지적"
       const opts = await panel.$$eval(`${card} select.move option`, (x) => x.map((o) => o.textContent).join('|'));
@@ -378,6 +392,27 @@ export const extSpecs: Spec[] = [
       await panel.click(`.group[data-id="${g1.id}"] > .group-head .name`);
       check('그룹 접기', !!(await until(() => panel.$(`.group.is-closed[data-id="${g1.id}"]`), 3000)));
       await panel.click(`.group[data-id="${g1.id}"] > .group-head .name`);
+
+      // 접기 — 카드 하나, 메모 칸, 모두 접기 · 펴기. 링크마다 기억한다
+      const wsel = `.card[data-id="${whole?.id}"]`;
+      await panel.click(`${wsel} .fold`);
+      check('카드 접기 — 한 줄(제목만)', !!(await until(() => panel.$(`${wsel}.is-folded`), 3000)) && !(await panel.$(`${wsel} .acts`)) && (await panel.textContent(`${wsel} .title`)) === '화면 전체');
+      await panel.click(`${wsel} .fold`);
+      check('카드 펴기', !!(await until(() => panel.$(`${wsel}:not(.is-folded) .acts`), 3000)));
+      await panel.click('.memo-add');
+      await until(() => panel.$('.memo-editor'), 3000);
+      await panel.click('.memo-fold');
+      check('메모 접기 — 탭 줄만', !!(await until(() => panel.$('.memo.is-folded'), 3000)) && !(await panel.$('.memo-editor')) && !!(await panel.$('.memo-tab')));
+      await panel.click('.memo-fold');
+      check('메모 펴기', !!(await until(() => panel.$('.memo:not(.is-folded) .memo-editor'), 3000)));
+      await panel.click('#fold-all');
+      const allFolded = () => panel.evaluate(() => [...document.querySelectorAll('.card')].every((c) => c.classList.contains('is-folded')) && !!document.querySelector('.memo.is-folded'));
+      check('모두 접기 — 카드 · 메모', !!(await until(allFolded, 3000)));
+      await panel.reload();
+      await page.bringToFront();
+      check('접은 것 — 다시 열어도 기억한다', !!(await until(async () => (await panel.$$('.card')).length > 0 && (await allFolded()), 5000)));
+      await panel.click('#fold-all');
+      check('모두 펴기', !!(await until(() => panel.evaluate(() => [...document.querySelectorAll('.card')].every((c) => !c.classList.contains('is-folded')) && !document.querySelector('.memo.is-folded')), 3000)));
 
       // 다른 링크 — 그 링크의 것만 (이 링크의 Comment · 그룹은 안 보인다)
       await page.goto(SITE + 'index.html', { waitUntil: 'load' });
@@ -403,7 +438,7 @@ export const extSpecs: Spec[] = [
       check('내보낸 문서 — 화면 전체 Comment 는 대상 없이', anns.some((x) => x.title === '화면 전체' && !x.anchor));
       const wi = anns.find((x) => x.title === '화면 전체')?.images ?? [];
       check('내보낸 문서 — 붙인 이미지와 그 파일이 들어 있다', wi.length === 1 && wi[0].sha === whole?.images?.[0]?.sha && blobs.has(wi[0].sha), JSON.stringify(wi));
-      check('내보낸 문서 — 찍은 화면이 들어 있다 · 확장 전용 필드는 빠진다 · 이름 없음', anns.every((x) => x.shot && blobs.has(x.shot.sha)) && anns.every((x) => !('page' in x) && !('url' in x) && x.author === ''), String(blobs.size));
+      check('내보낸 문서 — 고른 Comment 는 찍은 화면이 있고 화면 전체 Comment 는 없다 · 확장 전용 필드는 빠진다 · 이름 없음', anns.every((x) => (x.anchor ? !!x.shot && blobs.has(x.shot.sha) : !x.shot)) && anns.every((x) => !('page' in x) && !('url' in x) && x.author === ''), String(blobs.size));
 
       // 이름 넣기 — 다음 버전, 서명이 이름 없는 Comment 의 작성자로
       await panel.click('#export');
@@ -425,7 +460,7 @@ export const extSpecs: Spec[] = [
         const n = (await viewer.$$('.gallery .gal-item')).length;
         return n ? n : null;
       }, 10000);
-      check('확장 없는 크롬에서 열린다 — 캡처 모음', !!items && errors.length === 0, `${items} · ${errors.join(' | ')}`);
+      check('확장 없는 크롬에서 열린다 — 캡처 모음(화면 전체 Comment 도)', items === 2 && errors.length === 0, `${items} · ${errors.join(' | ')}`);
       check('패널 오류 없음', panelErrors.length === 0, panelErrors.join(' | '));
     },
   },

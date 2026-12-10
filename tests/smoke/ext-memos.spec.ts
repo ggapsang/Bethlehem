@@ -139,7 +139,7 @@ export const extMemoSpecs: Spec[] = [
       check('여러 줄 붙여 넣기', saved3?.body === '# 제목\n- 항목 추가\n**굵게** 끝\n줄 A\n줄 B', JSON.stringify(saved3?.body));
 
       // 이름 바꾸기 — 두 번 눌러, Enter 로
-      await p.dblclick('#memo-host .memo-tab:nth-child(2) .memo-name');
+      await p.dblclick('#memo-host .memo-tab:nth-of-type(2) .memo-name');
       await p.waitForSelector('#memo-host .memo-input');
       await p.keyboard.press('Control+A');
       await p.keyboard.type('회의 메모');
@@ -147,20 +147,20 @@ export const extMemoSpecs: Spec[] = [
       const renamed = await until(async () => (await memos(p, A)).find((m) => m.title === '회의 메모'), 2000);
       check('두 번 눌러 이름 바꾸기 (Enter)', !!renamed && (await tabs(p))[1]?.text === '회의 메모', JSON.stringify(await tabs(p)));
       // Esc — 그대로
-      await p.dblclick('#memo-host .memo-tab:nth-child(2) .memo-name');
+      await p.dblclick('#memo-host .memo-tab:nth-of-type(2) .memo-name');
       await p.waitForSelector('#memo-host .memo-input');
       await p.keyboard.type('zzz');
       await p.keyboard.press('Escape');
       await wait(300);
       check('Esc — 이름 그대로', (await tabs(p))[1]?.text === '회의 메모' && !(await memos(p, A)).some((m) => m.title.includes('zzz')));
       // 고르지 않은 탭을 두 번 눌러도 이름 바꾸기
-      await p.dblclick('#memo-host .memo-tab:nth-child(1) .memo-name');
-      check('고르지 않은 탭도 두 번 눌러 이름 칸', !!(await p.waitForSelector('#memo-host .memo-tab:nth-child(1) .memo-input', { timeout: 2000 }).catch(() => null)));
+      await p.dblclick('#memo-host .memo-tab:nth-of-type(1) .memo-name');
+      check('고르지 않은 탭도 두 번 눌러 이름 칸', !!(await p.waitForSelector('#memo-host .memo-tab:nth-of-type(1) .memo-input', { timeout: 2000 }).catch(() => null)));
       await p.keyboard.press('Escape');
       await wait(100);
 
       // 고르기 · 지우기
-      await p.click('#memo-host .memo-tab:nth-child(1) .memo-name');
+      await p.click('#memo-host .memo-tab:nth-of-type(1) .memo-name');
       await wait(100);
       check('탭을 누르면 그 메모', (await lines(p)).join('\n') === '옛 노트' && (await tabs(p))[0]!.on);
       check('× 는 고른 탭에만', (await p.$$('#memo-host .memo-x')).length === 1 && !!(await p.$('#memo-host .memo-tab.is-on .memo-x')));

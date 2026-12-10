@@ -10,7 +10,7 @@
 * { box-sizing: border-box; min-width: 0; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.5 var(--font); }
 [hidden] { display: none !important; }
-.head { display: flex; align-items: center; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--bg); z-index: 2; }
+.head { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--bg); z-index: 2; }
 .grow { flex: 1; }
 .btn { border: 1px solid var(--border); background: transparent; color: var(--text); border-radius: 8px; padding: 4px 10px; font: 600 12px/18px var(--font); cursor: pointer; white-space: nowrap; }
 .btn:hover { background: var(--bg-2); }
@@ -53,7 +53,12 @@ main { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 12px; 
 .group.is-closed .group-body { display: none; }
 .name-in { padding: 2px 6px; font-size: 12px; }
 .card { border: 1px solid var(--border); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 6px; background: var(--bg); }
-.card-head { display: flex; gap: 8px; align-items: baseline; }
+.card-head { display: flex; gap: 6px; align-items: baseline; }
+.card-head .fold { flex: none; padding: 0 2px; font-size: 11px; line-height: 18px; }
+.card.is-folded { padding: 6px 10px; }
+.card.is-folded .card-head { align-items: center; }
+.card.is-folded .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.title.is-body { font-weight: 400; color: var(--text-2); }
 .no { display: inline-flex; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; align-items: center; justify-content: center; background: var(--text); color: var(--bg); font-weight: 700; font-size: 12px; flex: none; }
 .tag { flex: none; font-size: 11px; color: var(--text-2); border: 1px solid var(--border); border-radius: 6px; padding: 0 5px; }
 .title { font-weight: 700; word-break: break-word; }

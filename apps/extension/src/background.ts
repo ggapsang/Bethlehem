@@ -262,11 +262,10 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
     case 'save':
       return save(m.draft);
     case 'screen': {
-      // 화면 전체 Comment — 대상 없이(anchor 없음), 보이는 화면을 그대로 찍어 둔다 (박스 없음)
+      // 화면 전체 Comment — 대상 없이(anchor 없음). 화면을 찍지 않는다 (비어 있는 Comment)
       const tab = await chrome.tabs.get(m.tabId);
       if (!tab.url || !/^https?:/.test(tab.url)) return { error: '웹 페이지가 아닙니다' };
-      const shot = await capture(tab.windowId).catch(() => null);
-      return save({ url: tab.url, page: pageKey(tab.url), pageTitle: tab.title?.trim().slice(0, 120) || undefined, ...(shot ? { shot } : {}), ...(m.title?.trim() ? { title: m.title.trim() } : {}), body: m.body.trim(), ...(m.images?.length ? { images: m.images } : {}), ...(m.group ? { group: m.group } : {}) });
+      return save({ url: tab.url, page: pageKey(tab.url), pageTitle: tab.title?.trim().slice(0, 120) || undefined, ...(m.title?.trim() ? { title: m.title.trim() } : {}), body: m.body.trim(), ...(m.images?.length ? { images: m.images } : {}), ...(m.group ? { group: m.group } : {}) });
     }
     case 'storeImage':
       return handleStoreImage(m);
@@ -356,4 +355,4 @@ chrome.runtime.onMessage.addListener((m: ToWorker & { to?: string }, sender, rep
 });
 
 /* 테스트(스모크)가 service worker 에서 부른다 — 아이콘 · 단축키를 누를 수 없으므로 */
-Object.assign(self, { __terr: { enableSite, disableSite, toggleRec, sites, list: commentsOf, all: allComments, note: getNote, settings, addGroup } });
+Object.assign(self, { __terr: { enableSite, disableSite, toggleRec, sites, list: commentsOf, all: allComments, note: getNote, settings, addGroup, save, putBlob } });
