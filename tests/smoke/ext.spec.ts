@@ -487,6 +487,55 @@ export const extSpecs: Spec[] = [
         check('그룹 차례 — 다시 열어도 기억한다', !!(await until(async () => JSON.stringify(await top().catch(() => [])) === JSON.stringify([g3.id, g1.id]), 5000)));
       }
 
+      // 섞인 차례 — 담는 곳마다 카드와 그룹이 한 줄. 그룹을 Comment 아래로, Comment 를 그룹 사이 · 그룹 안으로. 번호는 그대로
+      if (g3) {
+        const c1 = await sw<Saved>(e, 'save', { url: SITE, page: rootPage, title: '섞기1', body: '' });
+        const c2 = await sw<Saved>(e, 'save', { url: SITE, page: rootPage, title: '섞기2', body: '' });
+        const cs = (cid: string) => `.card[data-id="${cid}"]`;
+        const hs = (gid: string) => `.group[data-id="${gid}"] > .group-head`;
+        await until(() => panel.$(cs(c2.id)), 3000);
+        const seqOf = (sel: string) => panel.evaluate((q) => [...document.querySelectorAll(q)].map((x) => (x.classList.contains('group') ? 'g:' : 'c:') + (x as HTMLElement).dataset.id), sel);
+        const rootSeq = () => seqOf('#list > .group, #list > .card');
+        const inG1 = () => seqOf(`.group[data-id="${g1.id}"] > .group-body > .group, .group[data-id="${g1.id}"] > .group-body > .card`);
+        const nums = () => panel.evaluate(() => [...document.querySelectorAll('.card')].map((c) => `${(c as HTMLElement).dataset.id}:${c.querySelector('.no')?.textContent}`).sort().join('|'));
+        const n0 = await nums();
+        const grip = { x: 4, y: 4 };
+        const hOf = async (q: string) => (await (await panel.$(q))!.boundingBox())!.height;
+        const next = (v: string[], a: string, b: string) => v.indexOf(a) >= 0 && v.indexOf(b) === v.indexOf(a) + 1;
+        await panel.dragAndDrop(hs(g3.id), cs(c2.id), { sourcePosition: grip, targetPosition: { x: 20, y: (await hOf(cs(c2.id))) / 2 + 3 } });
+        check('섞기 — 그룹을 그룹 없는 Comment 아래로', !!(await until(async () => next(await rootSeq(), 'c:' + c2.id, 'g:' + g3.id), 3000)), JSON.stringify(await rootSeq()));
+        await panel.dragAndDrop(cs(c1.id), hs(g1.id), { sourcePosition: grip, targetPosition: { x: 40, y: (await hOf(hs(g1.id))) - 2 } });
+        check('섞기 — Comment 를 맨 위 그룹 사이(그룹 뒤)로', !!(await until(async () => next(await rootSeq(), 'g:' + g1.id, 'c:' + c1.id), 3000)), JSON.stringify(await rootSeq()));
+        await panel.dragAndDrop(cs(c2.id), hs(g2.id), { sourcePosition: grip, targetPosition: { x: 40, y: 1 } });
+        const c2in = await until(async () => (await sw<Saved[]>(e, 'list', rootPage)).find((c) => c.id === c2.id && c.group === g1.id), 3000);
+        check('섞기 — 다른 그룹 안의 그룹 위로 (그 그룹에 든다)', !!c2in && !!(await until(async () => next(await inG1(), 'c:' + c2.id, 'g:' + g2.id), 3000)), JSON.stringify(await inG1()));
+        await panel.dragAndDrop(cs(c1.id), hs(g1.id), { sourcePosition: grip, targetPosition: { x: 40, y: (await hOf(hs(g1.id))) / 2 } });
+        await until(async () => (await inG1()).includes('c:' + c1.id), 3000);
+        await panel.dragAndDrop(hs(g3.id), cs(c1.id), { sourcePosition: grip, targetPosition: { x: 20, y: 3 } });
+        const g3in = await until(async () => (await sw<{ groups: { id: string; parent?: string }[] }>(e, 'settings')).groups.find((g) => g.id === g3.id && g.parent === g1.id), 3000);
+        check('섞기 — 그룹을 그룹 안 카드 사이로', !!g3in && !!(await until(async () => next(await inG1(), 'g:' + g3.id, 'c:' + c1.id), 3000)), JSON.stringify(await inG1()));
+        check('섞기 — 번호는 그대로', (await nums()) === n0, `${n0} → ${await nums()}`);
+        const r0 = JSON.stringify(await rootSeq());
+        const i0 = JSON.stringify(await inG1());
+        await panel.reload();
+        await page.bringToFront();
+        check('섞인 차례 — 다시 열어도 기억한다', !!(await until(async () => JSON.stringify(await rootSeq().catch(() => [])) === r0 && JSON.stringify(await inG1().catch(() => [])) === i0, 5000)), `${r0} ${i0}`);
+        // 예전 차례(카드 차례만)는 그룹 먼저 · 카드는 그 차례로 옮겨 온다
+        await e.sw.evaluate(async ([p, a, b]) => {
+          const r = await chrome.storage.local.get('layout');
+          const lay: Record<string, unknown> = { ...((r.layout as Record<string, unknown> | undefined) ?? {}) };
+          delete lay[p];
+          await chrome.storage.local.set({ layout: lay, order: { [p]: [a, b] } });
+        }, [rootPage, c2.id, c1.id] as const);
+        await panel.reload();
+        await page.bringToFront();
+        const mig = await until(async () => { const v = await inG1().catch(() => [] as string[]); return v.length >= 4 ? v : null; }, 5000);
+        const firstC = mig ? mig.findIndex((x) => x.startsWith('c:')) : -1;
+        check('예전 차례 — 그룹 먼저, 카드는 예전 차례', !!mig && mig.slice(0, firstC).every((x) => x.startsWith('g:')) && mig.slice(firstC).every((x) => x.startsWith('c:')) && mig.indexOf('c:' + c2.id) < mig.indexOf('c:' + c1.id), JSON.stringify(mig));
+        for (const c of [c1, c2]) await panel.evaluate((cid) => chrome.runtime.sendMessage({ t: 'remove', id: cid }), c.id);
+        await until(async () => !(await panel.$(cs(c1.id))) && !(await panel.$(cs(c2.id))), 3000);
+      }
+
       // 다른 링크 — 그 링크의 것만 (이 링크의 Comment · 그룹은 안 보인다)
       await page.goto(SITE + 'index.html', { waitUntil: 'load' });
       const other = await until(() => panel.evaluate(() => document.getElementById('l-path')!.textContent!.endsWith('/index.html') && document.querySelectorAll('.card, .group').length === 0), 5000);
@@ -495,6 +544,14 @@ export const extSpecs: Spec[] = [
       await until(() => panel.$(card), 5000);
 
       // 내보내기 — 지금 링크 하나 = 테라리움 파일 하나. 버전은 0.1.0 부터
+      // 메모 차례(탭을 끌어 바꾼 차례) = 노트 탭 차례 — 첫 메모가 첫 노트
+      await e.sw.evaluate(async (p) => {
+        const r = await chrome.storage.local.get('memos');
+        const all = { ...((r.memos as Record<string, unknown[]> | undefined) ?? {}) };
+        const at = new Date().toISOString();
+        all[p] = ['셋', '하나', '둘'].map((t, i) => ({ id: 'mm' + i, title: t, body: t + ' 본문', updatedAt: at }));
+        await chrome.storage.local.set({ memos: all });
+      }, rootPage);
       const title = (await page.title()).trim();
       await panel.click('#export');
       const ver = await panel.inputValue('#ex-ver');
@@ -507,8 +564,10 @@ export const extSpecs: Spec[] = [
       const anns = doc.screens.flatMap((x) => x.annotations);
       check('내보낸 문서 — URL 화면 하나 · Comment 둘 · 버전', doc.screens.length === 1 && doc.screens[0].versions[0].source?.mode === 'site' && anns.length === 2 && doc.meta.version === '0.1.0', JSON.stringify({ s: doc.screens.length, n: anns.length, v: doc.meta.version }));
       const dg = doc.meta.groups ?? [];
+      const sc = doc.screens[0];
+      check('내보낸 문서 — 메모 차례 = 노트 탭 차례', sc.notesTitle === '셋' && sc.notes === '셋 본문' && (sc.moreNotes ?? []).map((n) => n.title).join() === '하나,둘', JSON.stringify({ t: sc.notesTitle, more: sc.moreNotes?.map((n) => n.title) }));
       check('내보낸 문서 — 그룹 · Comment 의 그룹', dg.length === 3 && anns.find((x) => x.id === a.id)?.group === g2.id && dg.some((g) => g.id === g2.id), JSON.stringify(dg));
-      check('내보낸 문서 — 그룹 차례 = 보이는 차례(위 그룹 다음 그 안)', !!g3 && dg.map((g) => g.id).join() === [g3.id, g1.id, g2.id].join() && dg[2]?.name === '상태 표 › 지적', JSON.stringify(dg.map((g) => g.name)));
+      check('내보낸 문서 — 그룹 차례 = 보이는 차례(위 그룹 다음 그 안)', !!g3 && dg.map((g) => g.id).join() === [g1.id, g2.id, g3.id].join() && dg[1]?.name === '상태 표 › 지적', JSON.stringify(dg.map((g) => g.name)));
       check('내보낸 문서 — 화면 전체 Comment 는 대상 없이', anns.some((x) => x.title === '화면 전체' && !x.anchor));
       const wi = anns.find((x) => x.title === '화면 전체')?.images ?? [];
       check('내보낸 문서 — 붙인 이미지와 그 파일이 들어 있다', wi.length === 1 && wi[0].sha === whole?.images?.[0]?.sha && blobs.has(wi[0].sha), JSON.stringify(wi));

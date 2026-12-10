@@ -31,3 +31,35 @@ export function setOrder(page: string, ids: string[]): Promise<void> {
   chain = run.catch(() => {});
   return run;
 }
+
+/* ── 섞인 차례 — 링크마다, 담는 곳(맨 위 '' · 그룹 id)마다 Comment 카드와 안의 그룹을 한 줄 차례로.
+ *    chrome.storage.local 'layout'. 저장된 차례가 없으면 그룹 먼저 · 카드 다음(예전 차례 그대로) */
+export type Item = { k: 'c' | 'g'; id: string };
+type Layout = Record<string, Item[]>;
+const LKEY = 'layout';
+export const sameItem = (a: Item, b: Item) => a.k === b.k && a.id === b.id;
+
+export async function layoutOf(page: string): Promise<Layout> {
+  const r = await chrome.storage.local.get(LKEY);
+  return ((r[LKEY] as Record<string, Layout> | undefined) ?? {})[page] ?? {};
+}
+
+/** 저장된 차례에서 지금 있는 것만, 빠진 것은 members 차례대로 뒤에 */
+export function arrange(saved: Item[] | undefined, members: Item[]): Item[] {
+  const has = (x: Item) => members.some((m) => sameItem(m, x));
+  const out: Item[] = [];
+  for (const x of saved ?? []) if (has(x) && !out.some((o) => sameItem(o, x))) out.push({ k: x.k, id: x.id });
+  for (const m of members) if (!out.some((o) => sameItem(o, m))) out.push(m);
+  return out;
+}
+
+export function setLayout(page: string, lay: Layout): Promise<void> {
+  const run = chain.then(async () => {
+    const r = await chrome.storage.local.get(LKEY);
+    const all = { ...((r[LKEY] as Record<string, Layout> | undefined) ?? {}) };
+    all[page] = lay;
+    await chrome.storage.local.set({ [LKEY]: all });
+  });
+  chain = run.catch(() => {});
+  return run;
+}

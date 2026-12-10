@@ -79,6 +79,31 @@ export function saveMemo(page: string, id: string, patch: Partial<Pick<Memo, 'ti
   });
 }
 
+/** 메모 차례 바꾸기 — to 는 옮긴 뒤의 자리 (프로그램의 노트 탭 moveNoteTab 과 같다: 첫 메모 = 첫 노트 탭) */
+export function moveMemo(page: string, id: string, to: number): Promise<boolean> {
+  return change((all) => {
+    const list = all[page] ?? [];
+    const from = list.findIndex((x) => x.id === id);
+    if (from < 0 || from === to) return false;
+    list.splice(Math.max(0, Math.min(to, list.length - 1)), 0, list.splice(from, 1)[0]!);
+    all[page] = list;
+    return true;
+  });
+}
+
+/** 편집기 높이 — 모든 링크에 같이 (프로그램의 노트 칸 높이처럼 하나). null = 내용만큼 */
+const HKEY = 'memoHeight';
+async function heightOf(): Promise<number | null> {
+  const v = (await chrome.storage.local.get(HKEY))[HKEY];
+  return typeof v === 'number' ? v : null;
+}
+function setHeight(h: number | null): Promise<void> {
+  return h == null ? chrome.storage.local.remove(HKEY) : chrome.storage.local.set({ [HKEY]: Math.round(h) });
+}
+let editorHeight: number | null = null;
+const H_MIN = 60;
+const hMax = () => Math.round(innerHeight * 0.8);
+
 export function removeMemo(page: string, id: string): Promise<boolean> {
   return change((all) => {
     const list = all[page] ?? [];
@@ -143,17 +168,30 @@ function wrap(mark: string): StateCommand {
 
 /* ── 그리기 ───────────────────────────────────────────────────────── */
 const CSS = `
-.memo { display: flex; flex-direction: column; gap: 6px; }
+.memo { display: flex; flex-direction: column; gap: 8px; }
 .memo-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.memo-fold { border: 0; background: none; color: var(--text-2, #57534E); font: inherit; font-size: 12px; line-height: 18px; width: 16px; padding: 2px 0; cursor: pointer; }
-.memo-tab { display: inline-flex; align-items: center; max-width: 100%; border: 1px solid var(--border, #E7E5E4); border-radius: 8px; background: transparent; }
+.memo-tabs > * { box-sizing: border-box; height: 24px; display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
+.memo-fold { border: 1px solid transparent; border-radius: 8px; background: none; color: var(--text-2, #57534E); font: inherit; font-size: 14px; width: 24px; padding: 0; cursor: pointer; }
+.memo-fold:hover { color: var(--text, #1C1917); }
+.memo-tab { max-width: 100%; border: 1px solid var(--border, #E7E5E4); border-radius: 8px; background: transparent; }
+.memo-tab[draggable="true"] { cursor: grab; }
+.memo-tab.is-dragging { opacity: .45; }
+.memo-tab.drop-before { box-shadow: -3px 0 0 0 var(--accent, #F86517); }
+.memo-tab.drop-after { box-shadow: 3px 0 0 0 var(--accent, #F86517); }
+.memo-tab > button, .memo-tab > input { height: 100%; display: inline-flex; align-items: center; line-height: 1; }
+.memo-grip { height: 8px; margin-top: -6px; cursor: ns-resize; display: flex; align-items: center; justify-content: center; touch-action: none; }
+.memo-grip::before { content: ''; width: 28px; height: 3px; border-radius: 2px; background: var(--border, #E7E5E4); }
+.memo-grip:hover::before, .memo-grip.is-on::before { background: var(--accent, #F86517); }
+.memo-editor.is-sized .cm-editor { height: 100%; }
+.memo-editor.is-sized .cm-scroller { max-height: none; }
+.memo-editor.is-sized .cm-content { min-height: 0; }
 .memo-tab.is-on { border-color: var(--accent, #F86517); }
-.memo-name { border: 0; background: none; color: var(--text-2, #57534E); font-family: inherit; font-size: 12px; font-weight: 600; line-height: 18px; padding: 2px 8px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
+.memo-name { border: 0; background: none; color: var(--text-2, #57534E); font-family: inherit; font-size: 12px; font-weight: 600; padding: 0 8px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
 .memo-tab.is-on .memo-name { color: var(--text, #1C1917); padding-right: 2px; }
-.memo-x { border: 0; background: none; color: var(--text-2, #57534E); font: inherit; font-size: 13px; line-height: 18px; padding: 2px 6px 2px 2px; cursor: pointer; }
+.memo-x { border: 0; background: none; color: var(--text-2, #57534E); font: inherit; font-size: 13px; padding: 0 7px 0 3px; cursor: pointer; }
 .memo-x:hover { color: var(--danger, #dc2626); }
-.memo-input { width: 120px; border: 0; outline: none; background: transparent; color: var(--text, #1C1917); font-family: inherit; font-size: 12px; font-weight: 600; line-height: 18px; padding: 2px 8px; }
-.memo-add { border: 1px solid var(--border, #E7E5E4); border-radius: 8px; background: transparent; color: var(--text-2, #57534E); font-family: inherit; font-size: 13px; line-height: 18px; width: 26px; padding: 2px 0; cursor: pointer; }
+.memo-input { width: 120px; border: 0; outline: none; background: transparent; color: var(--text, #1C1917); font-family: inherit; font-size: 12px; font-weight: 600; padding: 0 8px; }
+.memo-add { border: 1px solid var(--border, #E7E5E4); border-radius: 8px; background: transparent; color: var(--text-2, #57534E); font-family: inherit; font-size: 14px; width: 24px; padding: 0; cursor: pointer; }
 .memo-add:hover, .memo-name:hover { color: var(--text, #1C1917); }
 .memo-editor { border: 1px solid var(--border, #E7E5E4); border-radius: 8px; background: var(--bg, #FFFFFF); }
 .memo-editor:focus-within { border-color: var(--accent, #F86517); }
@@ -262,6 +300,11 @@ function editor(m: Mounted, memo: Memo): HTMLElement {
   return box;
 }
 
+function withGrip(box: HTMLElement): HTMLElement[] {
+  sizeBox(box);
+  return [box, grip(box)];
+}
+
 function xButton(m: Mounted, memo: Memo): HTMLButtonElement {
   const x = el('button', 'memo-x', '×');
   x.type = 'button';
@@ -304,6 +347,7 @@ function draw(m: Mounted): void {
     const on = memo.id === m.cur;
     const tab = el('div', `memo-tab${on ? ' is-on' : ''}`);
     tab.dataset.id = memo.id;
+    if (m.renaming !== memo.id) draggableTab(m, tab, memo.id);
     if (m.renaming === memo.id) {
       const input = el('input', 'memo-input');
       input.value = memo.title;
@@ -376,8 +420,94 @@ function draw(m: Mounted): void {
   row.append(add);
   root.append(row);
   const memo = m.list.find((x) => x.id === m.cur);
-  if (memo && !m.folded) root.append(editor(m, memo));
+  if (memo && !m.folded) root.append(...withGrip(editor(m, memo)));
   m.host.replaceChildren(root);
+}
+
+/** 탭 끌기 — 좌우로 옮겨 차례를 바꾼다. 놓을 자리에 세로 줄 */
+let tabDrag: string | null = null;
+function draggableTab(m: Mounted, tab: HTMLElement, id: string): void {
+  tab.draggable = true;
+  tab.ondragstart = (e) => {
+    tabDrag = id;
+    e.dataTransfer?.setData('text/x-terr-memo', id);
+    if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+    tab.classList.add('is-dragging');
+  };
+  const clear = () => tab.parentElement?.querySelectorAll('.drop-before, .drop-after').forEach((x) => x.classList.remove('drop-before', 'drop-after'));
+  tab.ondragend = () => {
+    tabDrag = null;
+    tab.classList.remove('is-dragging');
+    clear();
+  };
+  const left = (e: DragEvent) => {
+    const r = tab.getBoundingClientRect();
+    return e.clientX < r.left + r.width / 2;
+  };
+  tab.ondragover = (e) => {
+    if (!tabDrag) return;
+    e.preventDefault();
+    e.stopPropagation();
+    clear();
+    if (tabDrag !== id) tab.classList.add(left(e) ? 'drop-before' : 'drop-after');
+  };
+  tab.ondrop = (e) => {
+    if (!tabDrag) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const from = tabDrag;
+    tabDrag = null;
+    clear();
+    if (from === id) return;
+    flush(m);
+    const moving = m.list.find((x) => x.id === from);
+    if (!moving) return;
+    const rest = m.list.filter((x) => x.id !== from);
+    const at = rest.findIndex((x) => x.id === id) + (left(e) ? 0 : 1);
+    rest.splice(at, 0, moving);
+    m.list = rest;
+    draw(m);
+    void moveMemo(m.page, from, at);
+  };
+}
+
+/** 편집기 높이 손잡이 — 아래 가장자리를 끌어 바꾸고, 두 번 누르면 내용만큼으로 */
+function grip(box: HTMLElement): HTMLElement {
+  const g = el('div', 'memo-grip');
+  g.title = '높이';
+  g.setAttribute('role', 'separator');
+  g.setAttribute('aria-orientation', 'horizontal');
+  g.onpointerdown = (e) => {
+    e.preventDefault();
+    g.setPointerCapture(e.pointerId);
+    g.classList.add('is-on');
+    const y0 = e.clientY;
+    const h0 = box.getBoundingClientRect().height;
+    const move = (ev: PointerEvent) => {
+      editorHeight = Math.max(H_MIN, Math.min(hMax(), h0 + ev.clientY - y0));
+      sizeBox(box);
+    };
+    const up = () => {
+      g.classList.remove('is-on');
+      g.removeEventListener('pointermove', move);
+      g.removeEventListener('pointerup', up);
+      g.removeEventListener('pointercancel', up);
+      void setHeight(editorHeight);
+    };
+    g.addEventListener('pointermove', move);
+    g.addEventListener('pointerup', up);
+    g.addEventListener('pointercancel', up);
+  };
+  g.ondblclick = () => {
+    editorHeight = null;
+    sizeBox(box);
+    void setHeight(null);
+  };
+  return g;
+}
+function sizeBox(box: HTMLElement): void {
+  box.classList.toggle('is-sized', editorHeight != null);
+  box.style.height = editorHeight == null ? '' : `${editorHeight}px`;
 }
 
 /** 탭 고르기 — 탭 줄은 그대로 두고 표시 · 편집기만 바꾼다 (두 번 누르기가 같은 단추에 닿게) */
@@ -397,7 +527,8 @@ function select(m: Mounted, id: string): void {
     if (on) tab.append(xButton(m, memo));
   }
   root.querySelector('.memo-editor')?.remove();
-  if (!m.folded) root.append(editor(m, memo));
+  root.querySelector('.memo-grip')?.remove();
+  if (!m.folded) root.append(...withGrip(editor(m, memo)));
 }
 
 const same = (a: Memo[], b: Memo[]) => a.length === b.length && a.every((x, i) => x.id === b[i]!.id && x.title === b[i]!.title && x.body === b[i]!.body);
@@ -439,6 +570,7 @@ export function mountMemos(host: HTMLElement, page: string): void {
     await migrateNotes().catch(() => 0);
     const list = await memosOf(page);
     m.folded = (await foldedOf(page).catch(() => new Set<string>())).has('memo');
+    editorHeight = await heightOf().catch(() => null);
     if (mounted.get(host) !== m) return;
     m.list = list.map((x) => ({ ...x }));
     const last = lastPick.get(page);

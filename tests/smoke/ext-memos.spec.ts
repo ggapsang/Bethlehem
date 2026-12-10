@@ -123,7 +123,7 @@ export const extMemoSpecs: Spec[] = [
       await p.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       const saved2 = await until(async () => (await memos(p, A)).find((m) => m.title === '메모 2' && m.body.includes('추가')), 1500);
       check('포커스를 잃으면 저장 (마크다운 그대로)', saved2?.body === '# 제목\n- 항목 추가\n**굵게** 끝', JSON.stringify(saved2?.body));
-      const l3 = await lines(p);
+      const l3 = (await until(async () => { const v = await lines(p); return v.join('|') === '제목|• 항목 추가|굵게 끝' ? v : null; }, 1500)) ?? (await lines(p));
       check('포커스가 없으면 모든 줄이 서식', l3.join('|') === '제목|• 항목 추가|굵게 끝', JSON.stringify(l3));
 
       // 여러 줄 붙여 넣기
@@ -178,6 +178,53 @@ export const extMemoSpecs: Spec[] = [
       await mount(p, A);
       await until(async () => (await tabs(p)).length === 1, 2000);
       check('돌아오면 그 페이지의 메모', (await tabs(p))[0]?.text === '회의 메모' && (await lines(p))[0] === '제목');
+
+      // 탭 끌기 — 셋째 탭을 첫째 앞으로. 저장 차례도 같다, 다시 그려도 그대로
+      for (let i = 0; i < 2; i++) {
+        await p.click('#memo-host .memo-add');
+        await until(async () => (await tabs(p)).length === i + 2, 2000);
+      }
+      const before3 = (await tabs(p)).map((t) => t.text);
+      await p.dragAndDrop('#memo-host .memo-tab:nth-of-type(3) .memo-name', '#memo-host .memo-tab:nth-of-type(1)', { targetPosition: { x: 3, y: 8 } });
+      const want = [before3[2], before3[0], before3[1]].join('|');
+      const moved = await until(async () => ((await memos(p, A)).map((m) => m.title).join('|') === want ? true : null), 2000);
+      check('탭 끌기 — 셋째를 첫째 앞으로 (저장 차례)', !!moved && (await tabs(p)).map((t) => t.text).join('|') === want, `${before3.join('|')} → ${(await memos(p, A)).map((m) => m.title).join('|')}`);
+      check('탭 끌기 — + 는 맨 끝', await p.$eval('#memo-host .memo-tabs', (r) => r.lastElementChild?.classList.contains('memo-add') ?? false));
+      await mount(p, B);
+      await until(async () => (await tabs(p)).length === 1, 2000);
+      await mount(p, A);
+      await until(async () => (await tabs(p)).length === 3, 2000);
+      check('탭 끌기 — 다시 그려도 그 차례', (await tabs(p)).map((t) => t.text).join('|') === want, JSON.stringify(await tabs(p)));
+
+      // 높이 손잡이 — 아래로 120px 끌면 커지고, 다시 그려도 그 높이. 두 번 누르면 내용만큼
+      const ed = async () => (await (await p.$('#memo-host .memo-editor'))!.boundingBox())!.height;
+      const eh0 = await ed();
+      const g = (await (await p.$('#memo-host .memo-grip'))!.boundingBox())!;
+      check('높이 손잡이 — 편집기 아래, 글자 없음', !!g && (await p.$eval('#memo-host .memo-grip', (x) => x.textContent === '' && getComputedStyle(x).cursor === 'ns-resize')));
+      await p.mouse.move(g.x + g.width / 2, g.y + g.height / 2);
+      await p.mouse.down();
+      await p.mouse.move(g.x + g.width / 2, g.y + g.height / 2 + 60, { steps: 4 });
+      await p.mouse.move(g.x + g.width / 2, g.y + g.height / 2 + 120, { steps: 4 });
+      await p.mouse.up();
+      const eh1 = await ed();
+      const stored = await until(async () => p.evaluate(async () => (await chrome.storage.local.get('memoHeight')).memoHeight as number | undefined), 2000);
+      check('높이 손잡이 — 120px 끌면 커진다 · 저장', Math.abs(eh1 - eh0 - 120) <= 4 && Math.abs((stored ?? 0) - eh1) <= 2, `${eh0} → ${eh1} (${stored})`);
+      await p.reload();
+      await wait(200);
+      await p.evaluate(() => {
+        const h = document.createElement('div');
+        h.id = 'memo-host';
+        h.style.cssText = 'position:fixed;inset:0 0 auto 0;z-index:9;background:#fff;padding:12px';
+        document.body.append(h);
+      });
+      await p.evaluate(code);
+      await mount(p, A);
+      await until(() => p.$('#memo-host .memo-editor'), 3000);
+      const eh2 = await ed();
+      check('높이 손잡이 — 다시 열어도 그 높이', Math.abs(eh2 - eh1) <= 2, `${eh1} / ${eh2}`);
+      await p.dblclick('#memo-host .memo-grip');
+      await until(async () => (await p.evaluate(async () => (await chrome.storage.local.get('memoHeight')).memoHeight)) === undefined, 2000);
+      check('높이 손잡이 — 두 번 누르면 내용만큼', Math.abs((await ed()) - eh0) <= 2, `${eh0} / ${await ed()}`);
     },
   },
 ];

@@ -4,13 +4,13 @@
  *   - 지금 링크(origin + pathname)만 보인다: 메모 · 그룹(그룹 안에 그룹) · Comment 카드(편집 · 옮기기 · 지우기)
  *   - ＋ Comment — 피커 없이 화면 전체에 다는 Comment (화면을 찍지 않는다 — 비어 있는 Comment)
  *   - 메모 · 카드는 접을 수 있다 (링크마다 기억 — fold.ts)
- *   - 카드를 끌어 그룹에 넣고, 보이는 차례를 바꾼다 (번호는 그대로 — order.ts) */
+ *   - 카드 · 그룹을 끌어 옮긴다 — 담는 곳(맨 위 · 그룹)마다 카드와 그룹이 섞인 한 줄 차례 (번호는 그대로 — order.ts) */
 import { imageField, imagesView } from './attach';
 import { commentsOf, getBlob } from './db';
 import { exportLink, lastVersion, nextVersion, recordVersion } from './export';
 import { foldedOf, setFolded } from './fold';
 import { foldMemos, memosOf, mountMemos } from './memos';
-import { orderOf, setOrder, sortBy } from './order';
+import { arrange, layoutOf, orderOf, sameItem, setLayout, sortBy, type Item } from './order';
 import { CHECK_OFF, CHECK_ON, groupPath, pageKey, subtree, setShowDone, settings, showDoneOf, shortUrl, type ExtComment, type Group, type RecState, type Settings, type ToContent, type ToWorker } from './shared';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -29,13 +29,12 @@ let naming: string | null | undefined;
 let renaming: string | null = null;
 let memosFor = '';
 let seq = 0;
-/** 보이는 차례(이 링크의 Comment id) · Comment 마다 든 그룹 — 끌어 놓기에서 쓴다 */
-let shown: string[] = [];
+/** 담는 곳('' = 맨 위, 그룹 id)마다 보이는 차례 — 카드와 그룹이 섞인다. Comment 마다 든 그룹 */
+let layout = new Map<string, Item[]>();
 let homeOf = new Map<string, string | undefined>();
-let dragId: string | null = null;
 let dragFrom: Element | null = null;
-/** 끌고 있는 그룹 — 카드 끌기(dragId)와 따로 */
-let dragGroup: string | null = null;
+/** 끌고 있는 것 — 카드(c) 또는 그룹(g) */
+let drag: Item | null = null;
 /** 완료한 Comment 도 보일지 — 이 링크 */
 let showDone = false;
 const closed = new Set<string>(JSON.parse(localStorage.getItem('closed') ?? '[]') as string[]);
@@ -108,6 +107,7 @@ async function render(): Promise<void> {
   if (!web) return void $('list').replaceChildren();
   folded = await foldedOf(page).catch(() => new Set<string>());
   const order = await orderOf(page).catch(() => [] as string[]);
+  const saved = await layoutOf(page).catch(() => ({}) as Record<string, Item[]>);
   showDone = await showDoneOf(page).catch(() => false);
   if (my !== seq) return;
   const title = tab?.title?.trim() || list.find((c) => c.pageTitle)?.pageTitle || shortUrl(page);
@@ -125,19 +125,36 @@ async function render(): Promise<void> {
   const groups = groupsHere();
   const known = new Set(groups.map((g) => g.id));
   const no = new Map(list.map((c, i) => [c.id, i + 1]));
-  shown = sortBy(list.map((c) => c.id), order);
-  const at = new Map(shown.map((id, i) => [id, i]));
   homeOf = new Map(list.map((c) => [c.id, c.group && known.has(c.group) ? c.group : undefined]));
+  const upOf = (g: Group) => (g.parent && known.has(g.parent) ? g.parent : undefined);
+  // 섞인 차례 — 저장된 것이 없으면 그룹 먼저, 카드는 예전 차례(order) 그대로
+  const legacy = sortBy(list.map((c) => c.id), order);
+  layout = new Map();
+  const build = (parent: string | undefined): void => {
+    const kids = groups.filter((g) => upOf(g) === parent);
+    const members: Item[] = [...kids.map((g) => ({ k: 'g' as const, id: g.id })), ...legacy.filter((id) => homeOf.get(id) === parent).map((id) => ({ k: 'c' as const, id }))];
+    layout.set(parent ?? '', arrange(saved[parent ?? ''], members));
+    for (const g of kids) build(g.id);
+  };
+  build(undefined);
   // 완료한 것은 "완료 보기" 일 때만 — 번호는 전체 차례 그대로 (프로그램과 같다)
   const visible = showDone ? list : list.filter((c) => !c.done);
-  const inGroup = (id: string | undefined) => visible.filter((c) => homeOf.get(c.id) === id).sort((a, b) => at.get(a.id)! - at.get(b.id)!);
-  const count = (id: string): number => inGroup(id).length + groups.filter((g) => g.parent === id).reduce((n, g) => n + count(g.id), 0);
+  const byC = new Map(visible.map((c) => [c.id, c]));
+  const byG = new Map(groups.map((g) => [g.id, g]));
+  const count = (id: string): number => visible.filter((c) => homeOf.get(c.id) === id).length + groups.filter((g) => upOf(g) === id).reduce((n, g) => n + count(g.id), 0);
 
   const tree = async (parent: string | undefined): Promise<HTMLElement[]> => {
     const out: HTMLElement[] = [];
     if (naming !== undefined && (naming ?? undefined) === parent) out.push(nameInput('', (name) => send({ t: 'addGroup', page, name, ...(parent ? { parent } : {}) })));
-    for (const g of groups.filter((x) => x.parent === parent)) out.push(await groupBox(g, count(g.id), await tree(g.id)));
-    for (const c of inGroup(parent)) out.push(await card(c, no.get(c.id)!, groups, my));
+    for (const it of layout.get(parent ?? '') ?? []) {
+      if (it.k === 'g') {
+        const g = byG.get(it.id);
+        if (g) out.push(await groupBox(g, count(g.id), await tree(g.id)));
+      } else {
+        const c = byC.get(it.id);
+        if (c) out.push(await card(c, no.get(c.id)!, groups, my));
+      }
+    }
     return out;
   };
   const out = await tree(undefined);
@@ -152,8 +169,9 @@ async function render(): Promise<void> {
   const all = visible.length > 0 && visible.every((c) => folded.has(c.id));
   const fa = $('fold-all');
   fa.hidden = !visible.length;
-  fa.textContent = all ? '︾' : '︽';
+  fa.innerHTML = all ? UNFOLD_ALL : FOLD_ALL;
   fa.title = all ? '모두 펴기' : '모두 접기';
+  fa.setAttribute('aria-label', fa.title);
   // 완료 보기 — 완료한 것이 있을 때만
   const doneN = list.filter((c) => c.done).length;
   const dt = $('done-toggle');
@@ -324,7 +342,7 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
   return cardEl;
 }
 
-/* ── 끌어 놓기 — 카드를 그룹에 넣고, 보이는 차례를 바꾼다 ─────────────── */
+/* ── 끌어 놓기 — 카드 · 그룹을 담는 곳(맨 위 · 그룹) 안 아무 자리에. 번호는 그대로 ─────── */
 const MARKS = ['drop-before', 'drop-after', 'drop-in'];
 function clearMarks(): void {
   for (const e of document.querySelectorAll(MARKS.map((m) => '.' + m).join(','))) e.classList.remove(...MARKS);
@@ -334,146 +352,173 @@ function mark(e: Element, cls: string): void {
   clearMarks();
   e.classList.add(cls);
 }
-/** id 를 group 으로 — before / after 카드 옆에, 둘 다 없으면 그 그룹 끝에 */
-async function dropTo(id: string, group: string | undefined, before?: string, after?: string): Promise<void> {
-  const ids = shown.filter((x) => x !== id);
-  let i: number;
-  if (before) i = ids.indexOf(before);
-  else if (after) i = ids.indexOf(after) + 1;
-  else {
-    const last = [...ids].reverse().find((x) => homeOf.get(x) === group);
-    i = last ? ids.indexOf(last) + 1 : ids.length;
-  }
-  ids.splice(i < 0 ? ids.length : i, 0, id);
-  await setOrder(page, ids);
-  if (homeOf.get(id) !== group) await send({ t: 'move', id, group: group ?? null });
-  else await render();
+const whereIs = (it: Item): string => {
+  for (const [k, items] of layout) if (items.some((x) => sameItem(x, it))) return k;
+  return '';
+};
+/** 끄는 그룹이 into(담는 곳) 로 가면 제 안으로 드는가 */
+const cycles = (into: string): boolean => !!drag && drag.k === 'g' && !!into && subtree(drag.id, groupsHere()).has(into);
+/** it 를 into 안에 — ref 의 앞 · 뒤에, 없으면 끝에 */
+async function place(it: Item, into: string, ref?: { item: Item; after: boolean }): Promise<void> {
+  if (it.k === 'g' && into && subtree(it.id, groupsHere()).has(into)) return;
+  if (ref && sameItem(ref.item, it)) return;
+  const from = whereIs(it);
+  const next = new Map([...layout].map(([k, v]) => [k, v.filter((x) => !sameItem(x, it))]));
+  const items = next.get(into) ?? [];
+  let i = ref ? items.findIndex((x) => sameItem(x, ref.item)) : -1;
+  i = i < 0 ? items.length : i + (ref?.after ? 1 : 0);
+  items.splice(i, 0, it);
+  next.set(into, items);
+  layout = next;
+  await setLayout(page, Object.fromEntries(next));
+  if (from === into) return void (await render());
+  if (it.k === 'c') await send({ t: 'move', id: it.id, group: into || null });
+  else await send({ t: 'placeGroup', id: it.id, parent: into || null });
 }
-/** 카드 — 그 자체가 손잡이. 단추 · 입력 · 영상 · 그림에서 시작하면 끌지 않는다 */
+function startDrag(e: DragEvent, node: HTMLElement, it: Item): void {
+  drag = it;
+  e.dataTransfer?.setData(it.k === 'c' ? 'text/x-terr-comment' : 'text/x-terr-group', it.id);
+  if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+  node.classList.add('is-dragging');
+  // 끄는 동안 카드 · 머리 안의 칸(고르기 · 단추)이 놓는 자리를 가리지 않게
+  document.body.classList.add('dragging');
+}
+function endDrag(node: HTMLElement): void {
+  drag = null;
+  document.body.classList.remove('dragging');
+  node.classList.remove('is-dragging');
+  clearMarks();
+}
+/** 카드 — 그 자체가 손잡이. 단추 · 입력 · 영상 · 그림에서 시작하면 끌지 않는다. 위 반 · 아래 반 = 앞 · 뒤 */
 function draggableCard(cardEl: HTMLElement, id: string): void {
+  const me: Item = { k: 'c', id };
   cardEl.draggable = true;
   cardEl.addEventListener('pointerdown', (e) => (dragFrom = e.target as Element), true);
   cardEl.ondragstart = (e) => {
     if (e.target !== cardEl) return;
     if (dragFrom?.closest('button, input, select, textarea, video, a, img, .terr-att-strip')) return e.preventDefault();
-    dragId = id;
-    e.dataTransfer?.setData('text/x-terr-comment', id);
-    if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
-    cardEl.classList.add('is-dragging');
+    e.stopPropagation();
+    startDrag(e, cardEl, me);
   };
-  cardEl.ondragend = () => {
-    dragId = null;
-    cardEl.classList.remove('is-dragging');
-    clearMarks();
-  };
-  const side = (e: DragEvent) => {
+  cardEl.ondragend = () => endDrag(cardEl);
+  const into = () => homeOf.get(id) ?? '';
+  const before = (e: DragEvent) => {
     const r = cardEl.getBoundingClientRect();
     return e.clientY < r.top + r.height / 2;
   };
   cardEl.ondragover = (e) => {
-    if (!dragId) return;
+    if (!drag) return;
     e.preventDefault();
     e.stopPropagation();
-    if (dragId === id) return clearMarks();
-    mark(cardEl, side(e) ? 'drop-before' : 'drop-after');
+    if (sameItem(drag, me) || cycles(into())) {
+      if (e.dataTransfer && !sameItem(drag, me)) e.dataTransfer.dropEffect = 'none';
+      return clearMarks();
+    }
+    mark(cardEl, before(e) ? 'drop-before' : 'drop-after');
   };
   cardEl.ondrop = (e) => {
-    if (!dragId) return;
+    if (!drag) return;
     e.preventDefault();
     e.stopPropagation();
-    const from = dragId;
-    dragId = null;
+    const it = drag;
+    const bad = sameItem(it, me) || cycles(into());
+    drag = null;
     clearMarks();
-    if (from === id) return;
-    const before = side(e);
-    void dropTo(from, homeOf.get(id), before ? id : undefined, before ? undefined : id);
+    if (!bad) void place(it, into(), { item: me, after: !before(e) });
   };
 }
-/** 그룹 머리 — 끌어서 차례를 바꾸고(위 · 아래 가장자리), 가운데에 놓으면 그 안으로. 제 안으로는 못 간다 */
+/** 그룹 머리 — 위 · 아래 가장자리 = 그 앞 · 뒤(같은 담는 곳), 가운데 = 그 안 끝. 그룹은 제 안으로 못 간다 */
 function draggableGroup(box: HTMLElement, head: HTMLElement, g: Group): void {
+  const me: Item = { k: 'g', id: g.id };
   head.draggable = true;
   head.addEventListener('pointerdown', (e) => (dragFrom = e.target as Element), true);
   head.ondragstart = (e) => {
     if (e.target !== head || dragFrom?.closest('button, input')) return e.preventDefault();
     e.stopPropagation();
-    dragGroup = g.id;
-    e.dataTransfer?.setData('text/x-terr-group', g.id);
-    if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
-    box.classList.add('is-dragging');
+    startDrag(e, box, me);
   };
-  head.ondragend = () => {
-    dragGroup = null;
-    box.classList.remove('is-dragging');
-    clearMarks();
-  };
+  head.ondragend = () => endDrag(box);
   const zone = (e: DragEvent): 'drop-before' | 'drop-after' | 'drop-in' => {
     const r = head.getBoundingClientRect();
     const y = (e.clientY - r.top) / r.height;
     return y < 0.25 ? 'drop-before' : y > 0.75 ? 'drop-after' : 'drop-in';
   };
-  const blocked = () => !dragGroup || subtree(dragGroup, groupsHere()).has(g.id);
+  const parentKey = () => whereIs(me);
+  const target = (z: string) => (z === 'drop-in' ? g.id : parentKey());
   head.addEventListener('dragover', (e) => {
-    if (!dragGroup) return;
+    if (!drag) return;
     e.preventDefault();
     e.stopPropagation();
-    if (blocked()) {
+    const z = zone(e);
+    if (sameItem(drag, me) || cycles(target(z))) {
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
       return clearMarks();
     }
-    mark(box, zone(e));
+    mark(box, z);
   });
   head.addEventListener('drop', (e) => {
-    if (!dragGroup) return;
+    if (!drag) return;
     e.preventDefault();
     e.stopPropagation();
-    const from = dragGroup;
+    const it = drag;
     const z = zone(e);
-    const bad = blocked();
-    dragGroup = null;
+    const bad = sameItem(it, me) || cycles(target(z));
+    drag = null;
     clearMarks();
     if (bad) return;
     if (z === 'drop-in') {
       closed.delete(g.id);
-      void send({ t: 'placeGroup', id: from, parent: g.id });
-    } else void send({ t: 'placeGroup', id: from, parent: g.parent ?? null, ...(z === 'drop-before' ? { before: g.id } : { after: g.id }) });
+      localStorage.setItem('closed', JSON.stringify([...closed]));
+      void place(it, g.id);
+    } else void place(it, parentKey(), { item: me, after: z === 'drop-after' });
   });
 }
-/** 그룹 · 맨 위(그룹 없음) — 놓으면 그 끝에 */
+/** 그룹 몸 · 맨 위(그룹 없음) — 빈 자리에 놓으면 그 끝에 */
 function dropZone(zone: HTMLElement, group: string | undefined, self = false): void {
+  const into = group ?? '';
   zone.addEventListener('dragover', (e) => {
-    if (!dragId || (self && e.target !== zone)) return;
+    if (!drag || (self && e.target !== zone)) return;
     e.preventDefault();
     e.stopPropagation();
+    if (cycles(into) || (drag.k === 'g' && drag.id === group)) return clearMarks();
     mark(zone, 'drop-in');
   });
   zone.addEventListener('drop', (e) => {
-    if (!dragId || (self && e.target !== zone)) return;
+    if (!drag || (self && e.target !== zone)) return;
     e.preventDefault();
     e.stopPropagation();
-    const from = dragId;
-    dragId = null;
+    const it = drag;
+    drag = null;
     clearMarks();
-    void dropTo(from, group);
+    if (!cycles(into) && !(it.k === 'g' && it.id === group)) void place(it, into);
   });
 }
 dropZone($('list'), undefined, true);
 dropZone($('g-add').parentElement!, undefined);
-for (const [zone, self] of [[$('list'), true], [$('g-add').parentElement!, false]] as const) {
-  zone.addEventListener('dragover', (e) => {
-    if (!dragGroup || (self && e.target !== zone)) return;
-    e.preventDefault();
-    mark(zone, 'drop-in');
-  });
-  zone.addEventListener('drop', (e) => {
-    if (!dragGroup || (self && e.target !== zone)) return;
-    e.preventDefault();
-    const from = dragGroup;
-    dragGroup = null;
-    clearMarks();
-    void send({ t: 'placeGroup', id: from, parent: null });
-  });
+addEventListener('dragend', () => (clearMarks(), document.body.classList.remove('dragging')));
+
+
+/** 이 링크의 그룹 — 보이는 차례(위 그룹 다음에 그 안의 그룹) */
+function groupsInOrder(): Group[] {
+  const here = groupsHere();
+  const byId = new Map(here.map((g) => [g.id, g]));
+  const out: Group[] = [];
+  const walk = (key: string) => {
+    for (const it of layout.get(key) ?? []) {
+      const g = it.k === 'g' ? byId.get(it.id) : undefined;
+      if (!g || out.includes(g)) continue;
+      out.push(g);
+      walk(g.id);
+    }
+  };
+  walk('');
+  for (const g of here) if (!out.includes(g)) out.push(g);
+  return out;
 }
-addEventListener('dragend', () => clearMarks());
+
+/** 모두 접기 · 펴기 — 위로 모이는 / 아래로 펴지는 겹 화살 */
+const FOLD_ALL = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 7.5 8 4l3.5 3.5M4.5 12 8 8.5l3.5 3.5"/></svg>';
+const UNFOLD_ALL = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 4 8 7.5 11.5 4M4.5 8.5 8 12l3.5-3.5"/></svg>';
 
 /* ── 녹화 · 피커 ──────────────────────────────────────────────────── */
 const REC_IDLE = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5" fill="currentColor"/></svg>';
@@ -602,7 +647,7 @@ exForm.onsubmit = async (e) => {
       url,
       title: $('l-title').textContent || shortUrl(page),
       comments,
-      groups: groupsHere().map((g) => ({ id: g.id, name: g.name, ...(g.parent ? { parent: g.parent } : {}) })),
+      groups: groupsInOrder().map((g) => ({ id: g.id, name: g.name, ...(g.parent ? { parent: g.parent } : {}) })),
       memos: (await memosOf(page)).map((m) => ({ title: m.title, body: m.body })),
       version,
       ...(signature ? { signature } : {}),

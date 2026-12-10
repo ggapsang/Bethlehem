@@ -42,6 +42,7 @@ select.field { padding: 4px 6px; }
 .link-head { display: flex; align-items: baseline; gap: 8px; padding: 8px 10px; background: var(--accent-soft); border-bottom: 1px solid var(--border); }
 .link-title { flex: 0 1 auto; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .link-path { flex: 1 1 0; color: var(--text-2); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#memos { padding: 10px 10px 0; }
 #memos:empty { display: none; }
 main { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 12px; }
 .group { border: 1px solid var(--border); border-radius: 10px; }
@@ -75,12 +76,20 @@ main { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 12px; 
 .btn.icon.done-check:hover, .btn.icon.done-check.is-on { color: var(--accent); background: transparent; }
 .card.is-done { opacity: .62; }
 .card.is-done .title { text-decoration: line-through; text-decoration-color: var(--text-2); }
+/* 그룹 줄 — 아이콘 단추만 (새 Comment · 새 그룹 · 모두 접기 · 완료 보기). 같은 26px 칸 */
+.bar.tools { gap: 6px; }
+.btn.sq { display: inline-flex; align-items: center; justify-content: center; gap: 3px; min-width: 26px; height: 26px; padding: 0; color: var(--text-2); }
+.btn.sq:hover { color: var(--text); }
+.btn.sq.primary { color: #fff; }
+.btn.sq svg { display: block; width: 16px; height: 16px; flex: none; }
+.btn.sq.done-toggle { padding: 0 6px; font-size: 11px; font-weight: 700; }
 .done-toggle { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; }
-.done-toggle svg { width: 13px; height: 13px; }
+.done-toggle svg { width: 14px; height: 14px; }
 .done-toggle.is-on { color: var(--accent); }
 /* 끌어 놓기 — 카드 사이 선 · 그룹 머리 밝히기 */
 .card[draggable='true'] { cursor: grab; }
 .card.is-dragging { opacity: .45; }
+body.dragging .card > *, body.dragging .group-head > * { pointer-events: none; }
 .card.drop-before { box-shadow: 0 -3px 0 0 var(--accent); }
 .card.drop-after { box-shadow: 0 3px 0 0 var(--accent); }
 .group.is-dragging { opacity: .45; }
@@ -102,7 +111,7 @@ video { display: block; width: 100%; border-radius: 8px; background: #000; }
   --accent: #3F7D2B; --accent-hover: #356A24; --accent-soft: #E1E7DA; --danger: #9A4B3A; --field: #FFFFFF;
 }
 :root[data-theme='terrarium'] body { padding-bottom: 8px; }
-:root[data-theme='terrarium'] body::after { content: ''; position: fixed; left: 0; right: 0; bottom: 0; height: 8px; background: #3A2E26; }
+:root[data-theme='terrarium'] body::after { content: ''; position: fixed; left: 0; right: 0; bottom: 0; height: 8px; background: #3A2E26; pointer-events: none; }
 :root[data-theme='terrarium'] .head { background: var(--card); border-bottom-color: var(--border); }
 :root[data-theme='terrarium'] .btn { background: var(--card); border-color: rgba(20, 32, 26, .18); border-radius: 999px; font-weight: 500; }
 :root[data-theme='terrarium'] .btn:hover { background: var(--bg-2); }
