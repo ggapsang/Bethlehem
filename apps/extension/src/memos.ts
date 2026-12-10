@@ -6,7 +6,7 @@
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { EditorSelection, EditorState, type StateCommand } from '@codemirror/state';
-import { EditorView, keymap, placeholder } from '@codemirror/view';
+import { EditorView, highlightActiveLine, keymap, placeholder } from '@codemirror/view';
 import { tags } from '@lezer/highlight';
 import { checkable, livePreview } from '@manna/ui/editor/livePreview';
 import { continueList, markdown } from '@manna/ui/editor/markdownLang';
@@ -168,51 +168,60 @@ function wrap(mark: string): StateCommand {
 
 /* ── 그리기 ───────────────────────────────────────────────────────── */
 const CSS = `
-.memo { display: flex; flex-direction: column; gap: 8px; }
-.memo-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.memo-tabs > * { box-sizing: border-box; height: 24px; display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
-.memo-fold { border: 1px solid transparent; border-radius: 8px; background: none; color: var(--text-2, #57534E); font: inherit; font-size: 14px; width: 24px; padding: 0; cursor: pointer; }
-.memo-fold:hover { color: var(--text, #1C1917); }
-.memo-tab { max-width: 100%; border: 1px solid var(--border, #E7E5E4); border-radius: 8px; background: transparent; }
+/* 카드형(시안 A) — 흰 카드 머리에 탭이 붙고, 고른 탭 아래 잎색 줄. 색은 패널 변수(테라리움이 기본) */
+.memo { --memo-card: var(--card, var(--bg, #FFFFFF)); --memo-head: var(--bg-2, #F5F5F4); --memo-line: var(--border, #E7E5E4); --memo-soft: var(--bg-2, #F5F5F4);
+  display: flex; flex-direction: column; background: var(--memo-card); border: 1px solid var(--memo-line); border-radius: 12px; overflow: hidden; }
+:root[data-theme="terrarium"] .memo { --memo-head: var(--bg); --memo-soft: var(--bg); }
+.memo-tabs { display: flex; align-items: stretch; min-height: 34px; background: var(--memo-head); border-bottom: 1px solid var(--memo-line); overflow-x: auto; scrollbar-width: none; }
+.memo.is-folded .memo-tabs { border-bottom: 0; }
+.memo-tabs::-webkit-scrollbar { display: none; }
+.memo-tabs > * { box-sizing: border-box; flex: none; display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
+.memo-fold, .memo-add { width: 34px; border: 0; background: none; color: var(--text-2, #57534E); font: inherit; font-size: 14px; padding: 0; cursor: pointer; }
+.memo-fold:hover, .memo-add:hover { color: var(--text, #1C1917); }
+.memo-tab { max-width: 70%; border-right: 1px solid var(--memo-line); background: transparent; }
+.memo-tabs > .memo-tab:first-of-type { border-left: 1px solid var(--memo-line); }
+.memo-tab.is-on { background: var(--memo-card); box-shadow: inset 0 -2px 0 var(--accent, #F86517); margin-bottom: -1px; }
 .memo-tab[draggable="true"] { cursor: grab; }
 .memo-tab.is-dragging { opacity: .45; }
-.memo-tab.drop-before { box-shadow: -3px 0 0 0 var(--accent, #F86517); }
-.memo-tab.drop-after { box-shadow: 3px 0 0 0 var(--accent, #F86517); }
+.memo-tab.drop-before { box-shadow: inset 3px 0 0 0 var(--accent, #F86517); }
+.memo-tab.drop-after { box-shadow: inset -3px 0 0 0 var(--accent, #F86517); }
 .memo-tab > button, .memo-tab > input { height: 100%; display: inline-flex; align-items: center; line-height: 1; }
-.memo-grip { height: 8px; margin-top: -6px; cursor: ns-resize; display: flex; align-items: center; justify-content: center; touch-action: none; }
-.memo-grip::before { content: ''; width: 28px; height: 3px; border-radius: 2px; background: var(--border, #E7E5E4); }
-.memo-grip:hover::before, .memo-grip.is-on::before { background: var(--accent, #F86517); }
+.memo-name { border: 0; background: none; color: var(--text-2, #57534E); font-family: inherit; font-size: 12px; font-weight: 500; padding: 0 12px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
+.memo-tab.is-on .memo-name { color: var(--text, #1C1917); font-weight: 600; padding-right: 4px; }
+.memo-name:hover { color: var(--text, #1C1917); }
+.memo-x { border: 0; background: none; color: var(--text-2, #57534E); opacity: .7; font: inherit; font-size: 13px; padding: 0 10px 0 2px; cursor: pointer; }
+.memo-x:hover { opacity: 1; color: var(--danger, #dc2626); }
+.memo-input { width: 120px; border: 0; outline: none; background: transparent; color: var(--text, #1C1917); font-family: inherit; font-size: 12px; font-weight: 600; padding: 0 12px; }
+.memo-editor { background: var(--memo-card); }
 .memo-editor.is-sized .cm-editor { height: 100%; }
 .memo-editor.is-sized .cm-scroller { max-height: none; }
 .memo-editor.is-sized .cm-content { min-height: 0; }
-.memo-tab.is-on { border-color: var(--accent, #F86517); }
-.memo-name { border: 0; background: none; color: var(--text-2, #57534E); font-family: inherit; font-size: 12px; font-weight: 600; padding: 0 8px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
-.memo-tab.is-on .memo-name { color: var(--text, #1C1917); padding-right: 2px; }
-.memo-x { border: 0; background: none; color: var(--text-2, #57534E); font: inherit; font-size: 13px; padding: 0 7px 0 3px; cursor: pointer; }
-.memo-x:hover { color: var(--danger, #dc2626); }
-.memo-input { width: 120px; border: 0; outline: none; background: transparent; color: var(--text, #1C1917); font-family: inherit; font-size: 12px; font-weight: 600; padding: 0 8px; }
-.memo-add { border: 1px solid var(--border, #E7E5E4); border-radius: 8px; background: transparent; color: var(--text-2, #57534E); font-family: inherit; font-size: 14px; width: 24px; padding: 0; cursor: pointer; }
-.memo-add:hover, .memo-name:hover { color: var(--text, #1C1917); }
-.memo-editor { border: 1px solid var(--border, #E7E5E4); border-radius: 8px; background: var(--bg, #FFFFFF); }
-.memo-editor:focus-within { border-color: var(--accent, #F86517); }
 .memo-editor .cm-editor { background: transparent; color: var(--text, #1C1917); font-size: 13px; }
 .memo-editor .cm-editor.cm-focused { outline: none; }
-.memo-editor .cm-scroller { font-family: inherit; line-height: 20px; max-height: 50vh; overflow: auto; }
-.memo-editor .cm-content { padding: 6px 0; min-height: 92px; caret-color: var(--accent, #F86517); }
-.memo-editor .cm-line { padding: 0 8px; }
+.memo-editor .cm-scroller { font-family: inherit; line-height: 1.6; max-height: 50vh; overflow: auto; }
+.memo-editor .cm-content { padding: 12px 0 4px; min-height: 92px; caret-color: var(--accent, #F86517); }
+.memo-editor .cm-line { padding: 1px 16px; }
+.memo-editor .cm-activeLine { background: transparent; }
+.memo-editor .cm-focused .cm-activeLine { background: var(--memo-soft); font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; }
 .memo-editor .cm-placeholder { color: var(--text-2, #57534E); }
 .memo-editor .cm-cursor { border-left-color: var(--accent, #F86517); }
-.memo-editor .cm-h { font-weight: 700; }
-.memo-editor .cm-h1 { font-size: 18px; line-height: 26px; }
-.memo-editor .cm-h2 { font-size: 16px; line-height: 24px; }
-.memo-editor .cm-h3 { font-size: 14px; line-height: 22px; }
-.memo-editor .cm-quote { border-left: 3px solid var(--border, #E7E5E4); color: var(--text-2, #57534E); }
-.memo-editor .cm-codeblock { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; background: var(--bg-2, #F5F5F4); }
+.memo-editor .cm-h { font-weight: 700; letter-spacing: -.01em; }
+.memo-editor .cm-h1 { font-size: 15px; padding-bottom: 3px; }
+.memo-editor .cm-h2 { font-size: 14px; padding-bottom: 2px; }
+.memo-editor .cm-h3 { font-size: 13px; }
+.memo-editor .cm-quote { background: var(--memo-soft); color: var(--text-2, #57534E); margin: 0 16px; padding: 3px 10px; border-radius: 8px; }
+.memo-editor .cm-codeblock { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; background: var(--memo-soft); }
 .memo-editor .cm-fence { line-height: 8px; font-size: 1px; }
-.memo-editor .cm-bullet { color: var(--text-2, #57534E); display: inline-block; width: 1em; }
-.memo-editor .cm-task { margin: 0 6px 0 0; vertical-align: -2px; accent-color: var(--accent, #F86517); cursor: pointer; }
-.memo-editor .cm-done { color: var(--text-2, #57534E); text-decoration: line-through; }
-.memo-editor .cm-hr { display: inline-block; width: 100%; height: 1px; vertical-align: middle; background: var(--border, #E7E5E4); }
+.memo-editor .cm-bullet { display: inline-block; width: 13px; font-size: 0; vertical-align: middle; }
+.memo-editor .cm-bullet::before { content: ''; display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: var(--accent, #F86517); vertical-align: middle; }
+.memo-editor .cm-task { appearance: none; -webkit-appearance: none; box-sizing: border-box; width: 15px; height: 15px; margin: 0 8px 0 0; vertical-align: -2px; border: 1.5px solid var(--text-2, #9BA894); border-radius: 5px; background: var(--memo-card) center / 9px 9px no-repeat; cursor: pointer; opacity: .85; }
+.memo-editor .cm-task:checked { background-color: var(--accent, #F86517); border-color: var(--accent, #F86517); opacity: 1;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M1.5 5.2 4 7.6 8.6 2.6' fill='none' stroke='%23fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+.memo-editor .cm-done { color: var(--text-2, #57534E); text-decoration: line-through; text-decoration-color: var(--text-2, #57534E); }
+.memo-editor .cm-hr { display: inline-block; width: 100%; height: 1px; vertical-align: middle; background: var(--memo-line); }
+.memo-grip { height: 14px; flex: none; cursor: ns-resize; display: flex; align-items: center; justify-content: center; touch-action: none; background: var(--memo-card); }
+.memo-grip::before { content: ''; width: 32px; height: 4px; border-radius: 2px; background: var(--text-2, #57534E); opacity: .25; }
+.memo-grip:hover::before, .memo-grip.is-on::before { background: var(--accent, #F86517); opacity: 1; }
 `;
 let styled = false;
 function style(): void {
@@ -278,6 +287,7 @@ function editor(m: Mounted, memo: Memo): HTMLElement {
         markdown(),
         syntaxHighlighting(highlight),
         livePreview,
+        highlightActiveLine(),
         checkable.of(true),
         EditorView.lineWrapping,
         placeholder('메모'),
