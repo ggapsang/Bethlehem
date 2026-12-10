@@ -256,19 +256,7 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
   cardEl.append(el('div', 'meta', [c.author, when(c.createdAt)].filter(Boolean).join(' · ') + edited));
   if (c.body) cardEl.append(el('div', 'body', c.body));
   if (c.images?.length) cardEl.append(imagesView(c.images, document));
-  if (c.shot) {
-    const img = await mediaNode('img', c.shot.sha, my);
-    if (img) {
-      const sh = el('div', 'shot');
-      sh.append(img);
-      if (c.shot.box) {
-        const b = el('i');
-        Object.assign(b.style, { left: `${c.shot.box.x * 100}%`, top: `${c.shot.box.y * 100}%`, width: `${c.shot.box.w * 100}%`, height: `${c.shot.box.h * 100}%` });
-        sh.append(b);
-      }
-      cardEl.append(sh);
-    }
-  }
+  // 달 때 찍은 화면(shot)은 저장 · 내보내기에만 — 패널에는 보이지 않는다
   for (const clip of c.clips ?? []) {
     const v = await mediaNode('video', clip.sha, my);
     if (!v) continue;

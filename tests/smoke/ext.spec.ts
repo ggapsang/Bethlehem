@@ -22,7 +22,7 @@ function serve(dir: string): Promise<{ url: string; server: Server }> {
 }
 const files = [/^packages\/core\/src\/types\.ts$/,/^apps\/extension\//, /^scripts\/build-extension\.ts$/, /^packages\/core\/src\/fingerprint\.ts$/, /^packages\/manna\/src\/stage\/record\.ts$/, /^tests\/smoke\/ext\.spec\.ts$/];
 
-type State = { page: string; comments: number; markers: number; picker: boolean; rec: boolean; pop: boolean; fields: string[]; buttons: { text: string; x: number; y: number }[] };
+type State = { page: string; comments: number; markers: number; picker: boolean; rec: boolean; pop: boolean; fields: string[]; buttons: { text: string; x: number; y: number }[]; imgs: number };
 type Saved = { id: string; title?: string; body: string; author: string; group?: string; history: unknown[]; anchor?: { fp: { tag: string }; region?: unknown }; shot?: { sha: string; w: number; h: number; box?: { x: number; y: number; w: number; h: number } }; clips?: { sha: string; ms: number; w: number; h: number }[]; images?: { sha: string; type: string; w: number; h: number; name?: string }[] };
 
 /** 서비스 워커에서 — 아이콘 · 단축키를 누를 수 없으므로 같은 함수를 직접 부른다 */
@@ -241,7 +241,8 @@ export const extSpecs: Spec[] = [
       const stored = async () => (await e.sw.evaluate(() => chrome.storage.local.get('theme'))).theme as string | undefined;
       const first = await look();
       check('테마 — 처음은 테라리움(바탕 #EEF2EA)', first.t === 'terrarium' && first.bg === 'rgb(238, 242, 234)', JSON.stringify(first));
-      check('테마 아이콘 — 글 없이 제목만', (await panel.$eval('#theme', (b) => b.textContent!.trim() === '' && b.getAttribute('title') === '테마' && !!b.querySelector('img[src="icon-64.png"]'))));
+      check('테마 — 머리 오른쪽 끝 두 색 동그라미, 글 없이 제목만', await panel.$eval('#theme', (b) => b.textContent!.trim() === '' && b.getAttribute('title') === '테마' && !!b.querySelector('.sw i') && b.parentElement!.lastElementChild === b && b.previousElementSibling?.classList.contains('grow') === true && b.previousElementSibling.previousElementSibling?.id === 'export'));
+      check('머리 — 앱 아이콘이 없다(크롬 패널 제목에 있다)', !(await panel.$('header img')));
       check('머리 — "테라리움" 글자가 없다(크롬 패널 제목과 겹친다)', !(await panel.$('header strong')) && !((await panel.textContent('header')) ?? '').includes('테라리움'));
       await panel.click('#theme');
       const plain = await look();
@@ -275,6 +276,8 @@ export const extSpecs: Spec[] = [
       await e.sw.evaluate(([tid, cid]) => chrome.tabs.sendMessage(tid, { t: 'select', id: cid }), [id, a.id] as const);
       const editBtn = await until(async () => (await state(e, id))?.buttons.find((b) => b.text === '편집'), 3000);
       check('페이지 창 — 편집 단추', !!editBtn);
+      check('페이지 창 — 달 때 찍은 화면은 보이지 않는다(저장 · 내보내기에만)', !!a.shot?.sha && (await state(e, id))?.imgs === 0, String((await state(e, id))?.imgs));
+      check('패널 카드 — 찍은 화면이 보이지 않는다', !(await panel.$(`.card[data-id="${a.id}"] .shot, .card[data-id="${a.id}"] img`)));
       if (editBtn) {
         await page.mouse.click(editBtn.x, editBtn.y);
         await until(async () => (await state(e, id))?.fields.join(',') === 'title,body', 3000);

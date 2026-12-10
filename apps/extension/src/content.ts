@@ -322,22 +322,6 @@ async function view(c: ExtComment, n: number): Promise<void> {
     closePop();
     await load();
   };
-  // 달 때 찍은 화면 — 대상 박스와 함께
-  if (c.shot) {
-    const url = await send<string | null>({ t: 'blob', sha: c.shot.sha });
-    if (url && pop === p) {
-      const s = el('div', 'shot');
-      const img = el('img');
-      img.src = url;
-      s.append(img);
-      if (c.shot.box) {
-        const b = el('i');
-        Object.assign(b.style, { left: `${c.shot.box.x * 100}%`, top: `${c.shot.box.y * 100}%`, width: `${c.shot.box.w * 100}%`, height: `${c.shot.box.h * 100}%` });
-        s.append(b);
-      }
-      body.append(s);
-    }
-  }
 }
 
 /* ── 마커 ─────────────────────────────────────────────────────────── */
@@ -501,15 +485,15 @@ addEventListener('scroll', schedule, { capture: true, passive: true });
 addEventListener('resize', schedule);
 
 /** 열린 창의 칸 순서와 단추 자리 — 닫힌 shadow root 라 밖(스모크)에서는 이것으로 본다 */
-function popState(): { fields: string[]; buttons: { text: string; x: number; y: number }[] } {
-  if (!pop) return { fields: [], buttons: [] };
+function popState(): { fields: string[]; buttons: { text: string; x: number; y: number }[]; imgs: number } {
+  if (!pop) return { fields: [], buttons: [], imgs: 0 };
   const fields = Array.from(pop.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input:not([type=file]), textarea'), (e) =>
     e.classList.contains('title-in') ? 'title' : e.tagName === 'TEXTAREA' ? 'body' : 'field');
   const buttons = Array.from(pop.querySelectorAll('button'), (e) => {
     const r = e.getBoundingClientRect();
     return { text: e.textContent ?? '', x: r.left + r.width / 2, y: r.top + r.height / 2 };
   });
-  return { fields, buttons };
+  return { fields, buttons, imgs: pop.querySelectorAll('img').length };
 }
 
 const onMsg = (m: ToContent, _s: unknown, reply: (r: unknown) => void) => {
