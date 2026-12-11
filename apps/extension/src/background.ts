@@ -15,8 +15,18 @@ async function sites(): Promise<string[]> {
   return (await settings()).sites;
 }
 
-/** 켠 사이트에 다시 왔을 때 content script 가 저절로 들어가게 — 권한이 있는 사이트만 */
-async function syncScripts(): Promise<void> {
+/** 켠 사이트에 다시 왔을 때 content script 가 저절로 들어가게 — 권한이 있는 사이트만.
+ *  한 번에 하나씩 — 켜기와 permissions.onAdded 가 같이 부르면 둘 다 '없음' 을 보고 둘 다 등록해
+ *  "Duplicate script ID" 로 깨졌다(아이콘 · 메뉴로 새 사이트를 켤 때마다). 차례로 돌리면 마지막 상태가 남는다 */
+let queue: Promise<unknown> = Promise.resolve();
+/** 차례로 — 사이트 목록 고치기 · 스크립트 등록이 겹치지 않게 (겹치면 목록이 서로를 덮어쓴다) */
+function serial<T>(fn: () => Promise<T>): Promise<T> {
+  const run = queue.then(fn, fn);
+  queue = run.catch(() => {});
+  return run;
+}
+const syncScripts = (): Promise<void> => serial(syncNow);
+async function syncNow(): Promise<void> {
   const all = await sites();
   const granted: string[] = [];
   for (const o of all) if (await chrome.permissions.contains({ origins: [`${o}/*`] })) granted.push(`${o}/*`);
@@ -34,20 +44,25 @@ async function inject(tabId: number): Promise<void> {
 const toTab = (tabId: number, m: ToContent) => chrome.tabs.sendMessage(tabId, m).catch(() => null);
 
 export async function enableSite(origin: string, tabId?: number): Promise<void> {
-  const all = await sites();
-  if (!all.includes(origin)) await chrome.storage.local.set({ sites: [...all, origin] });
+  await serial(async () => {
+    const all = await sites();
+    if (!all.includes(origin)) await chrome.storage.local.set({ sites: [...all, origin] });
+  });
   await syncScripts();
   if (tabId != null) await inject(tabId);
 }
 
 async function disableSite(origin: string, tabId?: number): Promise<void> {
-  await chrome.storage.local.set({ sites: (await sites()).filter((o) => o !== origin) });
+  await serial(async () => chrome.storage.local.set({ sites: (await sites()).filter((o) => o !== origin) }));
   await syncScripts();
   if (tabId != null) {
     await toTab(tabId, { t: 'off' });
-    await chrome.action.setBadgeText({ tabId, text: '' });
+    await clearBadge(tabId);
   }
 }
+
+/** 배지 지우기 — 그 사이 탭이 닫혔으면(No tab with id) 지울 것이 없다 */
+const clearBadge = (tabId: number) => chrome.action.setBadgeText({ tabId, text: '' }).catch(() => {});
 
 /* 툴바 아이콘 — 사이드 패널을 열고(창에 붙어 탭을 옮겨도 그대로) 이 사이트에서 테라리움을 켠다. 끄기는 패널에서
  * 패널 열기 · 권한 묻기는 사용자 동작 안에서만 되므로 await 앞에서 바로 부른다 */
@@ -269,7 +284,7 @@ async function stopRec(): Promise<RecState | { error: string }> {
   await setRec({ on: false });
   if (r.tabId != null) {
     await toTab(r.tabId, { t: 'trace', on: false });
-    await chrome.action.setBadgeText({ tabId: r.tabId, text: '' });
+    await clearBadge(r.tabId);
   }
   const res = await toOffscreen<{ clip?: Omit<Clip, 'id' | 'author' | 'at'>; error?: string }>({ to: 'offscreen', t: 'stop' }).catch((e: Error) => ({ error: e.message, clip: undefined }));
   if (!res?.clip) return { error: res?.error ?? '녹화된 내용이 없습니다.' };

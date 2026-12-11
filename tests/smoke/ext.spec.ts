@@ -597,4 +597,72 @@ export const extSpecs: Spec[] = [
       check('패널 오류 없음', panelErrors.length === 0, panelErrors.join(' | '));
     },
   },
+  {
+    // 서비스 워커 오류 — chrome://extensions 의 '오류' 목록(developerPrivate)이 비어 있어야 한다.
+    // 새 사이트를 켤 때 켜기와 permissions.onAdded 가 함께 syncScripts 를 불러 "Duplicate script ID" 가 났다
+    name: 'ext-sw',
+    kind: 'ext',
+    files,
+    async run() {
+      const { url: SITE, server } = await serve('example/proto');
+      const e = await launchExt();
+      e.ctx.on('close', () => server.close());
+      const ext = await e.ctx.newPage();
+      await ext.goto('chrome://extensions');
+      await ext.evaluate(() => (chrome as unknown as { developerPrivate: { updateProfileConfiguration(c: object): Promise<void> } }).developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }));
+      await wait(500);
+      const page = await e.ctx.newPage();
+      await page.goto(SITE, { waitUntil: 'load' });
+      const origin = new URL(SITE).origin;
+      const id = await tabId(e, origin);
+      const errs = (): Promise<string[]> =>
+        ext.evaluate(async (i) => {
+          const dp = (chrome as unknown as { developerPrivate: { getExtensionInfo(i: string): Promise<{ runtimeErrors?: { message: string }[] }> } }).developerPrivate;
+          return ((await dp.getExtensionInfo(i)).runtimeErrors ?? []).map((x) => x.message);
+        }, e.id);
+      // 여러 사이트를 한꺼번에 켜고 끈다 (아이콘 · 메뉴 · onAdded 가 겹치는 것과 같다)
+      const run = await e.sw.evaluate(async (o) => {
+        const t = (self as unknown as { __terr: Record<string, (...a: unknown[]) => Promise<unknown>> }).__terr;
+        const others = ['http://127.0.0.1:1', 'http://127.0.0.1:2'];
+        const on = await Promise.allSettled([o, ...others].map((x) => t.enableSite!(x)));
+        const reg = (await chrome.scripting.getRegisteredContentScripts()).flatMap((s) => s.matches ?? []);
+        const off = await Promise.allSettled(others.map((x) => t.disableSite!(x)));
+        const reg2 = (await chrome.scripting.getRegisteredContentScripts()).flatMap((s) => s.matches ?? []);
+        const bad = [...on, ...off].filter((r) => r.status === 'rejected').map((r) => String((r as PromiseRejectedResult).reason?.message ?? r));
+        return { bad, reg, reg2 };
+      }, origin);
+      check('한꺼번에 켜고 꺼도 오류 없음', run.bad.length === 0, run.bad.join(' | '));
+      check('등록된 사이트가 마지막 상태와 같다', run.reg.length === 3 && run.reg2.length === 1 && run.reg2[0] === `${origin}/*`, `${run.reg.join(',')} → ${run.reg2.join(',')}`);
+      // 닫힌 탭에서 끄기 · 녹화 멈추기 — 배지 지우기가 "No tab with id" 로 깨지지 않는다
+      const p2 = await e.ctx.newPage();
+      await p2.goto(SITE, { waitUntil: 'load' });
+      const gone = await e.sw.evaluate(async (u) => (await chrome.tabs.query({ url: u + '*' })).map((t) => t.id).pop(), SITE);
+      await p2.close();
+      const closed = await e.sw
+        .evaluate(async ([o, t]) => {
+          const x = (self as unknown as { __terr: Record<string, (...a: unknown[]) => Promise<unknown>> }).__terr;
+          await x.disableSite!(o, t);
+          await x.enableSite!(o);
+          return 'ok';
+        }, [origin, gone] as const)
+        .catch((err: Error) => err.message);
+      check('닫힌 탭에서 끄기 — 오류 없음', closed === 'ok', String(closed));
+      // 메뉴 · 저장 · 녹화(허락 없는 탭 — 오류를 돌려줄 뿐 던지지 않는다)
+      await e.sw.evaluate(() => (self as unknown as { __terrMenu: { refresh(): Promise<void> } }).__terrMenu.refresh());
+      await sw(e, 'toggleRec', id);
+      await wait(1200);
+      await sw(e, 'toggleRec', id);
+      await wait(800);
+      // 워커를 내렸다 다시 깨운다 — 맨 위 코드(메뉴 만들기)가 다시 돈다
+      const cdp = await e.ctx.browser()!.newBrowserCDPSession();
+      const { targetInfos } = (await cdp.send('Target.getTargets')) as { targetInfos: { targetId: string; type: string; url: string }[] };
+      const swt = targetInfos.find((t) => t.type === 'service_worker' && t.url.includes(e.id));
+      if (swt) await cdp.send('Target.closeTarget', { targetId: swt.targetId });
+      await wait(500);
+      await page.reload({ waitUntil: 'load' });
+      await wait(1500);
+      const list = await errs();
+      check('서비스 워커 오류 없음 (chrome://extensions 오류 목록)', list.length === 0, list.join(' | '));
+    },
+  },
 ];
