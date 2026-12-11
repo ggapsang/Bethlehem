@@ -13,6 +13,12 @@ function Img({ img }: { img: ImageRef }) {
   );
 }
 
+/** 그림 한 장 그대로 — 캡처 모음의 펼친 보기에서 남은 높이에 맞춰 담는다 */
+export function AnnImage({ img }: { img: ImageRef }) {
+  const src = useBlobUrl(img.sha, img.type);
+  return src ? <img class="gal-img" src={src} alt={img.name ?? ''} title={img.name ?? ''} draggable={false} /> : <span class="ann-img-missing" />;
+}
+
 export function AnnImages({ images, class: cls = '' }: { images?: ImageRef[]; class?: string }) {
   if (!images?.length) return null;
   return (

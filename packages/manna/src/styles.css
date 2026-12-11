@@ -378,7 +378,7 @@ button.mk:hover { filter: brightness(1.12); border-color: var(--text-secondary);
 .marker-layer[data-color="amber"] .marker { --mk-bg: var(--warning-500); --mk-fg: var(--neutral-950); }
 .marker-layer[data-color="red"] .marker { --mk-bg: var(--error-600); --mk-fg: var(--white); }
 /* 마커 옆 이름표 — 제목 · 이름 (textContent 에 섞이지 않게 속성으로) */
-.marker-layer[data-labels="on"] .marker[data-label]::after {
+.marker-layer[data-labels="on"] .marker[data-label]:not([data-label=""])::after {
   content: attr(data-label); position: absolute; left: calc(100% + 6px); top: 50%; transform: translateY(-50%);
   max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none;
   padding: 2px var(--unit-2); border-radius: var(--unit-1); font-size: 11px; font-weight: 600; line-height: 16px;
@@ -675,20 +675,64 @@ body.is-moving iframe, body.is-moving webview { pointer-events: none; }
 .gal-url { display: inline-flex; align-items: center; gap: var(--unit-1); color: var(--text-secondary); font-size: var(--text-xs); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gal-url:hover { color: var(--accent-text); }
 .gal-empty { text-align: center; padding: var(--unit-10) 0; }
-.gal-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: var(--unit-4); align-items: start; }
-.gal-item { background: var(--bg-container); border: 1px solid var(--border); border-radius: var(--unit-2); overflow: hidden; display: flex; flex-direction: column; }
-.gal-item.is-sel { grid-column: 1 / -1; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.gal-main { display: flex; flex-direction: column; gap: var(--unit-1-5); padding: var(--unit-3); border: 0; background: transparent; text-align: left; color: inherit; }
-.gal-cap { display: flex; align-items: center; gap: var(--unit-2); min-width: 0; }
-.gal-title { font-weight: 700; font-size: var(--text-sm); }
-.gal-shot { position: relative; width: 100%; margin-top: var(--unit-1); border-radius: var(--unit-1); overflow: hidden; background: var(--bg-stage); }
+/* 카드 — 줄을 채워 흐르고(flex-wrap), 끌어 바꾼 카드는 그 크기 그대로. 글이 위, 그림 · 클립이 아래 */
+.gal-grid { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+.gal-item {
+  position: relative; flex: none; max-width: 100%; min-height: min-content; display: flex; flex-direction: column; overflow: hidden;
+  background: var(--bg-container); border: 1px solid var(--border); border-radius: var(--unit-2);
+}
+.gal-item.is-last { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.gal-item.is-sizing { box-shadow: 0 0 0 1px var(--focus-ring); }
+.gal-main { flex: none; display: flex; flex-direction: column; gap: var(--unit-1); padding: var(--unit-3) var(--unit-3) var(--unit-2); border: 0; background: transparent; text-align: left; color: inherit; cursor: pointer; }
+.gal-cap { display: flex; align-items: flex-start; gap: var(--unit-2); min-width: 0; }
+.gal-title { min-width: 0; padding-top: 2px; font-weight: 700; font-size: var(--text-sm); line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.gal-sub { display: flex; align-items: center; gap: var(--unit-2); min-width: 0; flex-wrap: wrap; }
+.gal-sub .card-meta { white-space: normal; }
+.gal-card-media { display: flex; flex-direction: column; gap: var(--unit-2); padding: 0 var(--unit-3) var(--unit-3); min-height: 0; }
+.gal-shot-btn { display: block; width: 100%; padding: 0; border: 0; background: transparent; cursor: pointer; }
+.gal-shot { position: relative; width: 100%; border-radius: var(--unit-1); overflow: hidden; background: var(--bg-stage); }
 .gal-shot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; display: block; }
 .gal-box { position: absolute; border: 2px solid var(--accent); box-shadow: 0 0 0 9999px rgb(12 10 9 / .35); border-radius: 2px; }
-.gal-item.is-sel .gal-shot { max-width: 1400px; }
-.gal-clips { display: flex; flex-wrap: wrap; gap: var(--unit-2); padding: 0 var(--unit-3) var(--unit-3); }
-.gal-clip { max-width: 100%; width: 100%; border-radius: var(--unit-1); background: var(--black); }
-.gal-item:not(.is-sel) .gal-clip { max-height: 240px; }
+.gal-clip { display: block; width: 100%; height: auto; border-radius: var(--unit-1); background: var(--black); }
+/* 끌어 크기를 정한 카드 — 그림 · 클립은 남은 칸에 비율 그대로 담는다 */
+.gal-item.has-size .gal-card-media { flex: 1 1 0; min-height: 48px; }
+.gal-item.has-size .gal-m { flex: 1 1 0; min-height: 0; container-type: size; display: grid; place-items: start center; }
+.gal-item.has-size .gal-m :is(.gal-shot, .gal-clip) { width: min(100cqw, 100cqh * var(--r)); }
+.gal-item.has-size .gal-imgs { flex: none; }
+/* 오른쪽 아래 모서리 — 끌어서 크기, 두 번 눌러 되돌리기 */
+.gal-rs {
+  position: absolute; right: 0; bottom: 0; z-index: 2; width: 18px; height: 18px; cursor: nwse-resize; touch-action: none; opacity: .55;
+  background: linear-gradient(135deg, transparent 0 52%, var(--text-tertiary) 52% 58%, transparent 58% 70%, var(--text-tertiary) 70% 76%, transparent 76%);
+}
+.gal-item:hover .gal-rs, .gal-rs:hover, .gal-item.is-sizing .gal-rs { opacity: 1; }
+body.is-card-sizing { cursor: nwse-resize; user-select: none; }
+body.is-card-sizing :is(iframe, webview, video) { pointer-events: none; }
+.gal-size .seg-btn { height: 26px; padding: 0 var(--unit-1-5); }
 .gal-detail { border-top: 1px solid var(--border); padding: var(--unit-3); }
+/* 펼친 Comment 하나 — 위에 ← 목록 · 번호 · 앞뒤, 그 아래 글, 그림 · 영상은 남은 높이(--media-h)에 맞춘다 */
+.gallery.is-view { padding: 0 var(--unit-6) var(--unit-4); gap: 0; }
+.gal-view { display: flex; flex-direction: column; min-width: 0; user-select: text; -webkit-user-select: text; }
+.gal-view-bar {
+  position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: var(--unit-2);
+  padding: var(--unit-2) 0; margin-bottom: var(--unit-2); background: var(--bg-stage); border-bottom: 1px solid var(--border); user-select: none;
+}
+.gal-back-list { font-weight: 600; color: var(--text-primary); }
+.gal-nav { display: inline-flex; align-items: center; gap: 2px; }
+.gal-nav .btn-icon:disabled { opacity: .35; cursor: default; background: transparent; }
+.gal-pos { min-width: 48px; text-align: center; font-size: var(--text-xs); color: var(--text-secondary); }
+.gal-view .gal-detail { border: 0; padding: 0; }
+.detail-view { padding: 0; gap: var(--unit-2); }
+.detail-view .detail-title { font-size: var(--text-lg); line-height: var(--lh-lg); white-space: pre-wrap; overflow-wrap: anywhere; }
+textarea.title-wrap { display: block; resize: none; overflow: hidden; font: inherit; font-weight: 700; font-size: var(--text-lg); line-height: var(--lh-lg); padding: var(--unit-1) var(--unit-2); }
+.detail-view .card-meta { white-space: normal; }
+.gal-media { display: flex; gap: var(--unit-3); height: var(--media-h, 60vh); min-height: 0; }
+.gal-media:empty { display: none; }
+.gal-view .gal-m { flex: 1 1 0; min-width: 0; height: 100%; container-type: size; display: grid; place-items: start; }
+.detail-view .assignee-row { max-width: 640px; }
+.gal-view .gal-m .gal-shot { width: min(100cqw, 100cqh * var(--r)); }
+.gal-view .gal-m .clip { width: min(100cqw, (100cqh - 26px) * var(--r)); }
+.gal-view .gal-m .clip video { width: 100%; height: auto; }
+.gal-view .gal-m .gal-img { display: block; width: min(100cqw, 100cqh * var(--r)); height: auto; border-radius: var(--unit-1); }
 .gal-group { display: flex; flex-direction: column; gap: var(--unit-3); }
 .gal-group-head {
   display: flex; align-items: center; gap: var(--unit-1-5); align-self: stretch; padding: var(--unit-1) var(--unit-1) var(--unit-2);

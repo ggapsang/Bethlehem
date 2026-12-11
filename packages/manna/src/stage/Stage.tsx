@@ -1005,8 +1005,8 @@ function Marker({ a, scr }: { a: Annotation; scr: Screen }) {
       type="button"
       data-id={a.id}
       class={`marker ${sel ? 'is-sel' : ''}`}
-      title={`${displayNo(scr, a)}${a.title ? ` ${a.title}` : ''} · ${whoText(a)}`}
-      data-label={a.title ? `${a.title} · ${whoText(a)}` : whoText(a)}
+      title={[`${displayNo(scr, a)}${a.title ? ` ${a.title}` : ''}`, whoText(a)].filter(Boolean).join(' · ')}
+      data-label={[a.title, whoText(a)].filter(Boolean).join(' · ')}
       onClick={(e) => {
         e.stopPropagation();
         if (sel && popHidden.peek()) popHidden.value = false;
