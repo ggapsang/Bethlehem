@@ -36,7 +36,8 @@ export interface LinkInput {
   groups: LinkGroup[];
   memos: { title: string; body: string }[];
   version: string;
-  signature?: string;
+  /** 작성자 — 쓴 사람이 빈 Comment 와 변경 내역에 넣는다, 비우면 넣지 않는다 */
+  author?: string;
 }
 
 export interface ExportResult {
@@ -92,14 +93,14 @@ export async function recordVersion(page: string, v: string): Promise<void> {
 }
 
 /** 확장에만 있는 것(페이지 · 주소 · 그룹 자리 등)을 걷어 문서의 Annotation 으로 */
-function toAnnotation(c: LinkComment, group?: string, signature?: string): Annotation {
+function toAnnotation(c: LinkComment, group?: string, author?: string): Annotation {
   const { page: _p, url: _u, pageTitle: _t, home: _h, ...rest } = c;
   const a = { ...rest } as Annotation & Record<string, unknown>;
   delete a.project;
   delete a.manual;
   delete a.group;
   if (group) a.group = group;
-  if (signature && !a.author?.trim()) a.author = signature;
+  if (author && !a.author?.trim()) a.author = author;
   return { ...a, version: 1 };
 }
 
@@ -168,7 +169,7 @@ export const fileNameFor = (input: Pick<LinkInput, 'title' | 'page' | 'version'>
 /** 링크 하나의 문서 — 순수 함수(저장소 · 크롬 없이 돈다) */
 export function buildLinkDoc(input: LinkInput, at = new Date().toISOString()): MannaDoc {
   const version = versionOr(input.version);
-  const signature = input.signature?.trim() || undefined;
+  const author = input.author?.trim() || undefined;
   const title = docTitle(input);
   const doc = newDoc(title);
   doc.meta.version = version;
@@ -182,7 +183,7 @@ export function buildLinkDoc(input: LinkInput, at = new Date().toISOString()): M
     return g && !g.startsWith('page:') && known.has(g) ? g : undefined;
   };
 
-  const screen = siteScreen('SCR-001', input.url || input.page, title, input.comments.map((c) => toAnnotation(c, groupOf(c), signature)), at);
+  const screen = siteScreen('SCR-001', input.url || input.page, title, input.comments.map((c) => toAnnotation(c, groupOf(c), author)), at);
   const memos = input.memos.filter((m) => m.title.trim() || m.body.trim());
   if (memos.length) {
     const [first, ...more] = memos;
@@ -192,7 +193,7 @@ export function buildLinkDoc(input: LinkInput, at = new Date().toISOString()): M
   }
   doc.screens = [screen];
   touchAll(doc);
-  doc.changelog.push({ version, date: at, author: signature ?? '', note: '크롬 확장에서 내보냄' });
+  doc.changelog.push({ version, date: at, author: author ?? '', note: '크롬 확장에서 내보냄' });
   return doc;
 }
 

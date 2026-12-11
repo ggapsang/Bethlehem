@@ -94,10 +94,11 @@ main { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 12px; 
 .done-toggle { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; }
 .done-toggle svg { width: 14px; height: 14px; }
 .done-toggle.is-on { color: var(--accent); }
-/* 저장 — 디스켓 단추 하나, 누르면 버전 · 이름 넣기 · 저장 · 다른 이름으로 저장 */
+/* 저장 — 디스켓 단추 하나, 누르면 버전 · 작성자 · 저장 · 다른 이름으로 저장 */
 .save-wrap { position: relative; display: inline-flex; flex: none; }
 .pop { position: absolute; left: 0; top: calc(100% + 4px); z-index: 5; width: min(250px, calc(100vw - 24px)); padding: 2px 0 4px; background: var(--card, var(--bg)); border: 1px solid var(--border); border-radius: var(--r); box-shadow: 0 8px 24px rgb(0 0 0 / .16); }
 .pop .bar { padding: 8px 10px 0; }
+.pop .lbl { min-width: 3.25em; }
 .pop-sep { height: 1px; margin: 8px 0 4px; background: var(--border); }
 .pop-item { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; border-radius: 0; background: transparent; color: var(--text); font: 600 12px/18px var(--font); padding: 6px 10px; text-align: left; cursor: pointer; }
 .pop-item:hover, .pop-item:focus-visible { background: var(--bg-2); outline: none; }

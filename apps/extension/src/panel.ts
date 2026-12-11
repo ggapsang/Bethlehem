@@ -615,9 +615,9 @@ cForm.onkeydown = (e) => {
 const savePop = $<HTMLFormElement>('save-pop');
 const saveBtn = $<HTMLButtonElement>('save');
 const exVer = $<HTMLInputElement>('ex-ver');
-const exSigOn = $<HTMLInputElement>('ex-sig-on');
-const exSig = $<HTMLInputElement>('ex-sig');
-/** 버전 · 이름 칸을 채운 링크 — 링크가 바뀌면 다시 채운다 */
+/** 작성자 — 채우면 쓴 사람이 빈 Comment 와 변경 내역의 작성자, 비우면 넣지 않는다. 친 값을 기억한다(저장소 sig) */
+const exAuthor = $<HTMLInputElement>('ex-author');
+/** 버전 · 작성자 칸을 채운 링크 — 링크가 바뀌면 다시 채운다 */
 let saveFor = '';
 let saving = false;
 function closeSave(): void {
@@ -628,9 +628,7 @@ async function fillSave(): Promise<void> {
   if (saveFor === page) return;
   saveFor = page;
   exVer.value = versionOr(await lastVersion(page));
-  exSig.value = s.sig;
-  exSigOn.checked = false;
-  exSig.disabled = true;
+  exAuthor.value = s.sig;
 }
 async function showSaveFile(): Promise<void> {
   const h = page ? await getHandle(page) : null;
@@ -646,10 +644,6 @@ saveBtn.onclick = async () => {
   saveBtn.setAttribute('aria-expanded', 'true');
   exVer.focus();
   exVer.select();
-};
-exSigOn.onchange = () => {
-  exSig.disabled = !exSigOn.checked;
-  if (exSigOn.checked) exSig.focus();
 };
 savePop.onkeydown = (e) => {
   if (e.key === 'Escape') {
@@ -686,11 +680,7 @@ async function saveLink(saveAs: boolean): Promise<void> {
   if (!isWeb(url) || saving) return;
   await fillSave();
   const version = versionOr(exVer.value);
-  const signature = exSigOn.checked ? exSig.value.trim() : '';
-  if (exSigOn.checked && !signature) {
-    savePop.hidden = false;
-    return exSig.focus();
-  }
+  const author = exAuthor.value.trim();
   const link = page;
   const title = $('l-title').textContent || shortUrl(link);
   saving = true;
@@ -721,7 +711,7 @@ async function saveLink(saveAs: boolean): Promise<void> {
       groups: groupsInOrder().map((g) => ({ id: g.id, name: g.name, ...(g.parent ? { parent: g.parent } : {}) })),
       memos: (await memosOf(link)).map((m) => ({ title: m.title, body: m.body })),
       version,
-      ...(signature ? { signature } : {}),
+      ...(author ? { author } : {}),
     });
     const size = `Comment ${r.comments} · ${(r.html.length / 1048576).toFixed(1)}MB`;
     let saved = '';
@@ -736,7 +726,10 @@ async function saveLink(saveAs: boolean): Promise<void> {
     }
     if (!saved) download(r.html, r.file);
     await recordVersion(link, version);
-    if (signature) await send({ t: 'setSig', sig: signature });
+    if (author !== s.sig) {
+      await send({ t: 'setSig', sig: author });
+      s.sig = author;
+    }
     exVer.value = version;
     closeSave();
     if (saved) say(`저장 — ${saved} · ${size}`);

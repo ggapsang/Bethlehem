@@ -206,7 +206,7 @@ export const extSpecs: Spec[] = [
     },
   },
   {
-    // 사이드 패널 — 지금 링크만 · 편집 · Esc · ＋ Comment(화면 전체) · 그룹(그룹 안에 그룹) · 옮기기 · 저장(버전 · 이름 넣기 · 저장 · 다른 이름으로)
+    // 사이드 패널 — 지금 링크만 · 편집 · Esc · ＋ Comment(화면 전체) · 그룹(그룹 안에 그룹) · 옮기기 · 저장(버전 · 작성자 · 저장 · 다른 이름으로)
     name: 'ext-panel',
     kind: 'ext',
     files,
@@ -543,7 +543,7 @@ export const extSpecs: Spec[] = [
       await page.goto(SITE, { waitUntil: 'load' });
       await until(() => panel.$(card), 5000);
 
-      // 저장 — 지금 링크 하나 = 테라리움 파일 하나. 디스켓 단추 → 버전 · 이름 넣기 · 저장(Ctrl+S) · 다른 이름으로 저장(Ctrl+Shift+S)
+      // 저장 — 지금 링크 하나 = 테라리움 파일 하나. 디스켓 단추 → 버전 · 작성자 · 저장(Ctrl+S) · 다른 이름으로 저장(Ctrl+Shift+S)
       // 메모 차례(탭을 끌어 바꾼 차례) = 노트 탭 차례 — 첫 메모가 첫 노트
       await e.sw.evaluate(async (p) => {
         const r = await chrome.storage.local.get('memos');
@@ -579,7 +579,11 @@ export const extSpecs: Spec[] = [
       check('저장 단추 — 디스켓 아이콘 하나(제목 · 이름 "저장")', await panel.$eval('#save', (b) => b.textContent!.trim() === '' && b.getAttribute('title') === '저장' && b.getAttribute('aria-label') === '저장' && !!b.querySelector('svg')));
       await panel.click('#save');
       const menu = await panel.$$eval('#save-pop [role=menuitem]', (els) => els.map((x) => x.textContent!.replace(/\s+/g, '')).join('|'));
-      check('저장 메뉴 — 저장 Ctrl+S · 다른 이름으로 저장 Ctrl+Shift+S · 버전 · 이름 넣기', menu === '저장Ctrl+S|다른이름으로저장Ctrl+Shift+S' && !!(await panel.$('#save-pop #ex-ver')) && !!(await panel.$('#save-pop #ex-sig-on')), menu);
+      check('저장 메뉴 — 저장 Ctrl+S · 다른 이름으로 저장 Ctrl+Shift+S · 버전 · 작성자', menu === '저장Ctrl+S|다른이름으로저장Ctrl+Shift+S' && !!(await panel.$('#save-pop #ex-ver')) && !!(await panel.$('#save-pop #ex-author')), menu);
+      const authorBar = await panel.$eval('#ex-author', (x) => ({ lbl: x.closest('label')!.querySelector('.lbl')!.textContent, boxes: document.querySelectorAll('#save-pop input[type=checkbox]').length, on: !(x as HTMLInputElement).disabled, v: (x as HTMLInputElement).value }));
+      check('저장 메뉴 — 작성자 칸(체크 상자 없음 · 처음엔 비어 있다)', authorBar.lbl === '작성자' && authorBar.boxes === 0 && authorBar.on && authorBar.v === '', JSON.stringify(authorBar));
+      const lblX = await panel.$$eval('#save-pop .bar .field', (els) => els.map((x) => Math.round(x.getBoundingClientRect().left)));
+      check('저장 메뉴 — 버전 · 작성자 칸의 왼쪽이 맞다', lblX.length === 2 && lblX[0] === lblX[1], JSON.stringify(lblX));
       const ver = await panel.inputValue('#ex-ver');
       check('저장 — 첫 버전 0.1 (프로그램 새 문서와 같다)', ver === '0.1', ver);
       // 고른 파일이 없으면 저장도 파일을 묻는다
@@ -604,19 +608,18 @@ export const extSpecs: Spec[] = [
       check('저장한 문서 — 붙인 이미지와 그 파일이 들어 있다', wi.length === 1 && wi[0].sha === whole?.images?.[0]?.sha && blobs.has(wi[0].sha), JSON.stringify(wi));
       check('저장한 문서 — 고른 Comment 는 찍은 화면이 있고 화면 전체 Comment 는 없다 · 확장 전용 필드는 빠진다 · 이름 없음', anns.every((x) => (x.anchor ? !!x.shot && blobs.has(x.shot.sha) : !x.shot)) && anns.every((x) => !('page' in x) && !('url' in x) && x.author === ''), String(blobs.size));
 
-      // 버전을 치고 이름 넣기 — 저장은 고른 파일에 덮어쓴다(다시 묻지 않는다)
+      // 버전 · 작성자를 치고 — 저장은 고른 파일에 덮어쓴다(다시 묻지 않는다)
       await panel.click('#save');
       const ver2 = await panel.inputValue('#ex-ver');
       check('저장 — 버전 칸은 지난번 버전 그대로(저절로 올리지 않는다)', ver2 === '0.1', ver2);
       check('저장 메뉴 — 고른 파일 이름', (await panel.textContent('#save-file')) === f1 && !(await panel.$eval('#save-file', (x) => (x as HTMLElement).hidden)), (await panel.textContent('#save-file')) ?? '');
       await panel.fill('#ex-ver', 'v0.2');
-      await panel.check('#ex-sig-on');
-      await panel.fill('#ex-sig', '홍길동');
+      await panel.fill('#ex-author', '홍길동');
       const m2 = await saveBy(() => panel.click('#save-now'));
       const d2 = parseManna(await opfs(f1)).doc;
       const anns2 = d2.screens.flatMap((x) => x.annotations);
       check('저장 — 같은 파일에 덮어쓴다(다시 묻지 않는다)', (await picks()) === 1 && m2.startsWith(`저장 — ${f1}`), `${await picks()} · ${m2}`);
-      check('저장 — 친 버전(앞의 v 뗌) · 이름 넣기', d2.meta.version === '0.2' && anns2.length === 2 && anns2.every((x) => x.author === '홍길동') && d2.participants.some((p) => p.name === '홍길동'), JSON.stringify({ v: d2.meta.version, a: anns2.map((x) => x.author) }));
+      check('저장 — 친 버전(앞의 v 뗌) · 작성자 = 쓴 사람이 빈 Comment · 변경 내역', d2.meta.version === '0.2' && anns2.length === 2 && anns2.every((x) => x.author === '홍길동') && d2.participants.some((p) => p.name === '홍길동') && d2.changelog.at(-1)?.author === '홍길동', JSON.stringify({ v: d2.meta.version, a: anns2.map((x) => x.author), c: d2.changelog.at(-1)?.author }));
 
       // 다른 이름으로 — 다시 묻는다, 이름은 지금 버전으로
       await panel.click('#save');
@@ -634,6 +637,7 @@ export const extSpecs: Spec[] = [
       await until(() => panel.evaluate((p) => document.getElementById('l-path')!.textContent === p, `${host}/`), 5000);
       await panel.click('#save');
       const keptFile = (await until(async () => (await panel.textContent('#save-file')) || null, 3000)) ?? '';
+      check('다시 열어도 — 작성자 칸은 친 값 그대로', (await panel.inputValue('#ex-author')) === '홍길동', await panel.inputValue('#ex-author'));
       const m5 = await saveBy(() => panel.click('#save-now'));
       check('다시 열어도 — 고른 파일을 기억해 다시 묻지 않는다', keptFile === f3 && (await picks()) === 2 && m5.startsWith(`저장 — ${f3}`), `${keptFile} · ${await picks()} · ${m5}`);
 
@@ -653,8 +657,12 @@ export const extSpecs: Spec[] = [
       const m6 = (await until(async () => (await msg()) || null, 5000)) ?? '';
       check('쓰기 실패 — 내려받기로 · 오류 줄', dl.suggestedFilename() === f3 && m6.includes('파일에 쓰지 못했습니다 — 디스크 가득') && m6.includes(`내려받음 — ${f3}`) && (await panel.$eval('#msg', (x) => x.classList.contains('is-err'))), `${dl.suggestedFilename()} · ${m6}`);
       await panel.evaluate(() => localStorage.setItem('pickMode', ''));
-      const m7 = await saveBy(async () => { await panel.click('#save'); await panel.click('#save-now'); });
+      // 작성자를 비우면 — 넣지 않는다, 비운 것을 기억한다
+      const m7 = await saveBy(async () => { await panel.click('#save'); await panel.fill('#ex-author', ''); await panel.click('#save-now'); });
       check('쓰기 실패한 파일은 잊는다 — 다음 저장은 다시 묻는다', (await picks()) === 5 && m7.startsWith(`저장 — ${f3}`), `${await picks()} · ${m7}`);
+      const d7 = parseManna(await opfs(f3)).doc;
+      const sig7 = await e.sw.evaluate(async () => (await chrome.storage.local.get('sig')).sig);
+      check('작성자 비움 — 빈 Comment · 변경 내역에 넣지 않는다 · 비운 것을 기억', d7.screens.flatMap((x) => x.annotations).every((x) => x.author === '') && d7.changelog.at(-1)?.author === '' && sig7 === '', JSON.stringify({ a: d7.screens.flatMap((x) => x.annotations).map((x) => x.author), c: d7.changelog.at(-1)?.author, sig7 }));
       // 파일 고르기가 없는 크롬 — 내려받기 (오류 없이)
       await panel.evaluate(() => { (window as unknown as { showSaveFilePicker?: unknown }).showSaveFilePicker = undefined; });
       await panel.evaluate(() => { document.getElementById('msg')!.textContent = ''; });

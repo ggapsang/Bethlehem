@@ -2,7 +2,7 @@
  *
  *   npx tsx tests/ext-export.ts
  *
- * 가짜 Comment 로 문서를 만들고 serializeManna → parseManna 로 되읽어 화면 수 · 그룹 · 쓴 사람(서명 있을 때 · 없을 때) · 버전 · 파일 이름을 본다.
+ * 가짜 Comment 로 문서를 만들고 serializeManna → parseManna 로 되읽어 화면 수 · 그룹 · 쓴 사람(작성자 칸을 채웠을 때 · 비웠을 때) · 버전 · 파일 이름을 본다.
  * 버전은 사용자가 친 그대로(프로그램처럼 저절로 올리지 않는다), 비우면 0.1. */
 import assert from 'node:assert/strict';
 import { parseManna, serializeManna } from '@core';
@@ -15,7 +15,7 @@ const c = (id: string, author: string, home?: string): LinkComment => ({
   page: PAGE, url: `${PAGE}?q=1`, pageTitle: '목록', ...(home ? { home } : {}),
 });
 
-const input = (signature?: string): LinkInput => ({
+const input = (author?: string): LinkInput => ({
   page: PAGE,
   url: `${PAGE}?q=1`,
   title: '목록 화면',
@@ -23,7 +23,7 @@ const input = (signature?: string): LinkInput => ({
   groups: [{ id: 'g1', name: '보류' }, { id: 'g2', name: '확인', parent: 'g1' }],
   memos: [{ title: '개요', body: '첫 메모' }, { title: '', body: '둘째' }, { title: '', body: '' }],
   version: 'v0.4.0',
-  signature,
+  author,
 });
 
 // 완료 — 문서의 done 그대로 (프로그램이 완료로 연다)
@@ -35,7 +35,7 @@ const input = (signature?: string): LinkInput => ({
 
 const roundTrip = (i: LinkInput) => parseManna(serializeManna(buildLinkDoc(i, t), new Map(), { js: '', css: '' })).doc;
 
-// 서명 있음
+// 작성자 채움 — 쓴 사람이 빈 Comment 와 변경 내역에
 const d = roundTrip(input(' 박 '));
 assert.equal(d.screens.length, 1);
 const s = d.screens[0];
@@ -61,7 +61,7 @@ assert.equal(s.moreNotes?.length, 1);
 assert.equal(s.moreNotes?.[0].title, '노트 2');
 assert.equal(s.moreNotes?.[0].body, '둘째');
 
-// 서명 없음 — 빈 쓴 사람은 그대로
+// 작성자 비움 — 넣지 않는다, 빈 쓴 사람은 그대로
 const n = roundTrip(input());
 assert.deepEqual(n.screens[0].annotations.map((a) => a.author), ['', '김', '', '이', '', '']);
 assert.equal(n.changelog.at(-1)?.author, '');
@@ -81,6 +81,12 @@ assert.equal(fileNameFor({ title: '목록 화면', page: PAGE, version: '' }), '
   const e = roundTrip({ ...input(), version: '' });
   assert.equal(e.meta.version, '0.1');
   assert.equal(e.changelog.at(-1)?.version, '0.1');
+}
+// 공백뿐인 작성자 — 비운 것과 같다
+{
+  const w = roundTrip(input('   '));
+  assert.deepEqual(w.screens[0].annotations.map((a) => a.author), ['', '김', '', '이', '', '']);
+  assert.equal(w.changelog.at(-1)?.author, '');
 }
 
 console.log('ext-export: 통과');
