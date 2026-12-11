@@ -8,7 +8,14 @@
   :root { --bg: #1C1917; --bg-2: #292524; --text: #FAFAF9; --text-2: #A8A29E; --border: #44403C; --accent-soft: #3a2418; }
 }
 * { box-sizing: border-box; min-width: 0; }
-body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.5 var(--font); }
+/* 스크롤 막대 — 윈도우의 15px 고전 막대가 오른쪽만 먹어 내용이 왼쪽으로 쏠려 보였다.
+   얇은 막대(6px)로 바꾸고 양쪽에 같은 폭의 홈을 둔 뒤, body 를 그 홈까지 넓혀 좌우 여백을 같게 한다 */
+html { scrollbar-gutter: stable both-edges; overflow-x: hidden; }
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--text) 22%, transparent); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--text) 40%, transparent); }
+body { margin: 0 -6px; background: var(--bg); color: var(--text); font: 13px/1.5 var(--font); }
 [hidden] { display: none !important; }
 .head { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--bg); z-index: 2; }
 .grow { flex: 1; }
