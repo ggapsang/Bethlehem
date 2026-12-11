@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "테라리움",
-  "description": "웹 페이지 위에 바로 Comment 를 단다 — 요소 · 영역, 달 때 찍은 화면, 조작 녹화.",
+  "description": "Terrarium in Chrome",
   "version": "0.0.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1ihaeF4u9ChicSfEhyiXttfpflnk29SkjMS4jppsB6AbHx600dmR2TXu948lZJEh3RAGUae++GzoMi+kVrtavhBF9Mg0L8pIbFcOfwEr1TN7/w+698m2eZ/ZIWDqwEUVp6ZEAdnZS21qJyKYHcA0s8wTaWM0o/nVB3Ie6qtqDKt31AvW3m9aMrrjuWw9RHDPzfCZO1rnqVSdh7adli+VtUgG16hToneGD6OLCLfeY9ENb/5e29pfkmdtKInCsv05G6vklzWe6KzNGMPMususSuw9+6j/3izinlCCGwGek/R6iwbf8keBKSnowVrAT1EcY5cTVPwWx5iRYacI+DlktwIDAQAB",
   "icons": { "16": "icon-64.png", "48": "icon-64.png", "128": "icon-256.png" },
