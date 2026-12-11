@@ -1,30 +1,31 @@
-/* 페이지 위 오버레이 — 닫힌 shadow root 안. 사이트 CSS 와 섞이지 않는다. 색 · 모양은 테라리움 styles.css 의 토큰을 따른다 */
+/* 페이지 위 오버레이 — 닫힌 shadow root 안. 사이트 CSS 와 섞이지 않는다.
+   색은 사이드 패널의 테라리움 테마(기본)와 같다 — 흰 카드 · 잎색 강조 하나. 어느 사이트 위에서도 읽히게 밝은 단색 + 그림자.
+   모서리는 패널과 같은 한 단계 — 단추 · 입력 · 창 6px, 안쪽 조각 4px, 동그란 것 999px */
 :host { all: initial; }
 .layer {
-  --accent: #F86517; --accent-hover: #F14D0D; --bg: #FFFFFF; --text: #1C1917; --text-2: #57534E; --border: #E7E5E4; --field: #F5F5F4;
+  --accent: #3F7D2B; --accent-hover: #356A24; --on-accent: #F4F8F0; --bg: #FFFFFF; --bg-2: #E1E7DA; --text: #1F2A1C; --text-2: #5E6B57;
+  --border: rgba(20, 32, 26, .10); --line: rgba(20, 32, 26, .18); --field: #FFFFFF; --mark: #1F2A1C;
+  --r: 6px; --r-in: 4px; --r-round: 999px;
   --font: "Pretendard Variable", Pretendard, "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif;
   position: fixed; inset: 0; pointer-events: none; font: 13px/1.5 var(--font); color: var(--text);
-}
-@media (prefers-color-scheme: dark) {
-  .layer { --bg: #1C1917; --text: #FAFAF9; --text-2: #A8A29E; --border: #44403C; --field: #292524; }
 }
 * { box-sizing: border-box; }
 
 /* 고르기 */
 .box { position: absolute; left: 0; top: 0; display: none; border-radius: 2px; pointer-events: none; }
-.box.hover { border: 2px solid var(--accent); background: rgb(248 101 23 / .10); }
-.box.drag { border: 2px dashed var(--accent); background: rgb(248 101 23 / .06); }
+.box.hover { border: 2px solid var(--accent); background: rgb(63 125 43 / .10); }
+.box.drag { border: 2px dashed var(--accent); background: rgb(63 125 43 / .06); }
 .box.sel { border: 2px dashed var(--accent); }
 .hint {
-  position: absolute; top: 12px; left: 50%; transform: translateX(-50%); display: none; padding: 6px 14px; border-radius: 999px;
-  background: var(--accent); color: #fff; font-weight: 600; box-shadow: 0 2px 10px rgb(0 0 0 / .25);
+  position: absolute; top: 12px; left: 50%; transform: translateX(-50%); display: none; padding: 6px 14px; border-radius: var(--r-round);
+  background: var(--accent); color: var(--on-accent); font-weight: 600; box-shadow: 0 2px 10px rgb(0 0 0 / .25);
 }
 
 /* 마커 — 어떤 배경 위에서도 보이게 바깥 고리 + 그림자 */
 .marker {
   position: absolute; left: 0; top: 0; display: none; align-items: center; justify-content: center;
-  min-width: 24px; height: 24px; padding: 0 6px; border-radius: 12px; border: 2px solid #fff;
-  background: #1C1917; color: #fff; font: 700 12px/16px var(--font); cursor: pointer; pointer-events: auto;
+  min-width: 24px; height: 24px; padding: 0 6px; border-radius: var(--r-round); border: 2px solid #fff;
+  background: var(--mark); color: #fff; font: 700 12px/16px var(--font); cursor: pointer; pointer-events: auto;
   box-shadow: 0 0 0 1px rgb(0 0 0 / .45), 0 2px 6px rgb(0 0 0 / .35); transform: translate(-50%, -50%);
 }
 .marker.is-sel { background: var(--accent); }
@@ -35,13 +36,13 @@
 /* 작성 창 · 보기 창 */
 .pop {
   position: absolute; width: 340px; max-height: calc(100vh - 16px); overflow: auto; pointer-events: auto;
-  background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 32px rgb(0 0 0 / .28);
+  background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--r); box-shadow: 0 12px 32px rgb(0 0 0 / .28);
 }
 .pop-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px 0; color: var(--text-2); font-size: 12px; }
 .pop-head .grow { flex: 1; }
 .pop-body { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 12px; }
 .field {
-  width: 100%; border: 1px solid var(--border); border-radius: 8px; background: var(--field); color: var(--text);
+  width: 100%; border: 1px solid var(--line); border-radius: var(--r); background: var(--field); color: var(--text);
   font: inherit; padding: 7px 9px; outline: none; resize: vertical;
 }
 .field:focus { border-color: var(--accent); }
@@ -50,17 +51,18 @@
 .row .grow { flex: 1; }
 .kbd { color: var(--text-2); font-size: 11px; }
 .btn {
-  border: 1px solid var(--border); background: transparent; color: var(--text); border-radius: 8px; padding: 5px 12px;
-  font: 600 12px/18px var(--font); cursor: pointer;
+  border: 1px solid var(--line); background: var(--bg); color: var(--text); border-radius: var(--r); padding: 5px 12px;
+  font: 500 12px/18px var(--font); cursor: pointer;
 }
-.btn:hover { background: var(--field); }
-.btn.primary { background: var(--accent); border-color: transparent; color: #fff; }
+.btn:hover { background: var(--bg-2); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .btn.primary:hover { background: var(--accent-hover); }
-.btn.icon { padding: 2px 8px; }
+.btn.icon { padding: 2px 8px; border-color: transparent; background: transparent; color: var(--text-2); }
+.btn.icon:hover { background: var(--bg-2); color: var(--text); }
 .v-title { margin: 0; font-size: 15px; font-weight: 700; }
 .v-body { white-space: pre-wrap; word-break: break-word; }
 .v-meta { color: var(--text-2); font-size: 12px; }
-.clip { display: block; width: 100%; border-radius: 8px; background: #000; }
+.clip { display: block; width: 100%; border-radius: var(--r-in); background: #000; }
 
 /* 녹화 중 — 마커 · 창은 숨기고 조작만 그린다 (탭 녹화에 찍힌다) */
 .layer.is-rec .marker, .layer.is-rec .pop, .layer.is-rec .box, .layer.is-rec .hint { display: none !important; }
@@ -74,7 +76,7 @@
 @keyframes ripple { from { transform: scale(.3); opacity: 1; } to { transform: scale(1.6); opacity: 0; } }
 .keys { position: absolute; left: 16px; bottom: 16px; display: flex; flex-wrap: wrap; gap: 6px; max-width: 70%; }
 .key {
-  padding: 6px 12px; border-radius: 8px; background: rgb(17 17 17 / .82); color: #fff;
+  padding: 6px 12px; border-radius: var(--r); background: rgb(17 17 17 / .82); color: #fff;
   font: 600 18px/1.2 ui-monospace, "Cascadia Mono", Consolas, monospace; box-shadow: 0 2px 8px rgb(0 0 0 / .3); transition: opacity .3s;
 }
 .key.is-out { opacity: 0; }

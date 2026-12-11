@@ -1,13 +1,14 @@
 /// <reference types="chrome" />
 /* 테라리움 확장 — 사이드 패널
- *   - 피커 · 녹화 · 내보내기(지금 링크 하나 → 테라리움 파일 하나: 버전 · 이름 넣기)
+ *   - 피커 · 녹화 · 저장(지금 링크 하나 → 테라리움 파일 하나: 버전 · 이름 넣기, 저장 · 다른 이름으로 저장 — files.ts)
  *   - 지금 링크(origin + pathname)만 보인다: 메모 · 그룹(그룹 안에 그룹) · Comment 카드(편집 · 옮기기 · 지우기)
  *   - ＋ Comment — 피커 없이 화면 전체에 다는 Comment (화면을 찍지 않는다 — 비어 있는 Comment)
  *   - 메모 · 카드는 접을 수 있다 (링크마다 기억 — fold.ts)
  *   - 카드 · 그룹을 끌어 옮긴다 — 담는 곳(맨 위 · 그룹)마다 카드와 그룹이 섞인 한 줄 차례 (번호는 그대로 — order.ts) */
 import { imageField, imagesView } from './attach';
 import { commentsOf, getBlob } from './db';
-import { exportLink, lastVersion, nextVersion, recordVersion } from './export';
+import { exportLink, fileNameFor, lastVersion, recordVersion, versionOr } from './export';
+import { forgetHandle, getHandle, pickFile, picker, setHandle, writable, writeFile, type FileHandle } from './files';
 import { foldedOf, setFolded } from './fold';
 import { foldMemos, memosOf, mountMemos } from './memos';
 import { arrange, layoutOf, orderOf, sameItem, setLayout, sortBy, type Item } from './order';
@@ -95,14 +96,15 @@ async function render(): Promise<void> {
     naming = undefined;
     renaming = null;
     $('c-form').hidden = true;
-    $('ex-form').hidden = true;
+    closeSave();
   }
   page = next;
   const list = page ? await commentsOf(page) : [];
   if (my !== seq) return;
 
   $('link').hidden = !web;
-  $<HTMLButtonElement>('export').disabled = !web;
+  $<HTMLButtonElement>('save').disabled = !web;
+  if (!web) closeSave();
   $<HTMLButtonElement>('pick').disabled = !web;
   if (!web) return void $('list').replaceChildren();
   folded = await foldedOf(page).catch(() => new Set<string>());
@@ -606,65 +608,146 @@ cForm.onkeydown = (e) => {
   }
 };
 
-/* ── 내보내기 — 지금 링크 하나 ────────────────────────────────────── */
-const exForm = $<HTMLFormElement>('ex-form');
+/* ── 저장 — 지금 링크 하나 = 테라리움 파일 하나 (프로그램의 저장 · 다른 이름으로 저장과 같다) ──
+ * 버전은 사용자가 친다 — 이 링크에서 마지막으로 저장한 버전이 채워진다(저절로 올리지 않는다), 비우면 0.1.
+ * 고른 파일은 링크마다 기억(files.ts) — 저장은 그 파일에 덮어쓰고, 없으면 다른 이름으로 저장처럼 묻는다.
+ * 파일 고르기를 못 쓰거나 쓰다 실패하면 내려받기로 */
+const savePop = $<HTMLFormElement>('save-pop');
+const saveBtn = $<HTMLButtonElement>('save');
 const exVer = $<HTMLInputElement>('ex-ver');
 const exSigOn = $<HTMLInputElement>('ex-sig-on');
 const exSig = $<HTMLInputElement>('ex-sig');
-$('export').onclick = async () => {
-  if (!exForm.hidden) return void (exForm.hidden = true);
-  say('');
-  exVer.value = nextVersion((await lastVersion(page)) ?? null);
+/** 버전 · 이름 칸을 채운 링크 — 링크가 바뀌면 다시 채운다 */
+let saveFor = '';
+let saving = false;
+function closeSave(): void {
+  savePop.hidden = true;
+  saveBtn.setAttribute('aria-expanded', 'false');
+}
+async function fillSave(): Promise<void> {
+  if (saveFor === page) return;
+  saveFor = page;
+  exVer.value = versionOr(await lastVersion(page));
   exSig.value = s.sig;
   exSigOn.checked = false;
   exSig.disabled = true;
-  exForm.hidden = false;
+}
+async function showSaveFile(): Promise<void> {
+  const h = page ? await getHandle(page) : null;
+  $('save-file').textContent = h?.name ?? '';
+  $('save-file').hidden = !h;
+}
+saveBtn.onclick = async () => {
+  if (!savePop.hidden) return closeSave();
+  say('');
+  await fillSave();
+  void showSaveFile();
+  savePop.hidden = false;
+  saveBtn.setAttribute('aria-expanded', 'true');
   exVer.focus();
+  exVer.select();
 };
 exSigOn.onchange = () => {
   exSig.disabled = !exSigOn.checked;
   if (exSigOn.checked) exSig.focus();
 };
-$('ex-cancel').onclick = () => (exForm.hidden = true);
-exForm.onkeydown = (e) => {
+savePop.onkeydown = (e) => {
   if (e.key === 'Escape') {
     e.preventDefault();
-    exForm.hidden = true;
+    closeSave();
+    saveBtn.focus();
   }
 };
-exForm.onsubmit = async (e) => {
+addEventListener('pointerdown', (e) => {
+  if (!savePop.hidden && !(e.target as Element).closest?.('.save-wrap')) closeSave();
+});
+savePop.onsubmit = (e) => {
   e.preventDefault();
+  void saveLink(false);
+};
+$('save-as').onclick = () => void saveLink(true);
+// Ctrl+S 저장 · Ctrl+Shift+S 다른 이름으로 (프로그램과 같다) — 패널 어디서든
+addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase() !== 's') return;
+  e.preventDefault();
+  if (!saveBtn.disabled) void saveLink(e.shiftKey);
+});
+
+function download(html: string, file: string): void {
+  const a = el('a');
+  a.href = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+  a.download = file;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+}
+
+async function saveLink(saveAs: boolean): Promise<void> {
   const url = tab?.url ?? '';
-  if (!isWeb(url)) return;
-  const version = exVer.value.trim().replace(/^v/i, '');
-  if (!version) return exVer.focus();
+  if (!isWeb(url) || saving) return;
+  await fillSave();
+  const version = versionOr(exVer.value);
   const signature = exSigOn.checked ? exSig.value.trim() : '';
-  if (exSigOn.checked && !signature) return exSig.focus();
+  if (exSigOn.checked && !signature) {
+    savePop.hidden = false;
+    return exSig.focus();
+  }
+  const link = page;
+  const title = $('l-title').textContent || shortUrl(link);
+  saving = true;
   try {
-    const comments = await commentsOf(page);
+    // 파일은 먼저 고른다 — 누른 순간이 지나면(문서를 묶는 동안) 크롬이 고르기 창을 막는다
+    const pick = picker();
+    let h: FileHandle | null = null;
+    let fail = '';
+    if (pick) {
+      try {
+        h = saveAs ? null : await getHandle(link);
+        if (h && !(await writable(h))) h = null;
+        if (!h) {
+          h = await pickFile(pick, fileNameFor({ title, page: link, version }));
+          await setHandle(link, h);
+        }
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') return; // 고르기를 닫았다 — 조용히
+        fail = (err as Error).message;
+        h = null;
+      }
+    }
     const r = await exportLink({
-      page,
+      page: link,
       url,
-      title: $('l-title').textContent || shortUrl(page),
-      comments,
+      title,
+      comments: await commentsOf(link),
       groups: groupsInOrder().map((g) => ({ id: g.id, name: g.name, ...(g.parent ? { parent: g.parent } : {}) })),
-      memos: (await memosOf(page)).map((m) => ({ title: m.title, body: m.body })),
+      memos: (await memosOf(link)).map((m) => ({ title: m.title, body: m.body })),
       version,
       ...(signature ? { signature } : {}),
     });
-    const a = el('a');
-    a.href = URL.createObjectURL(new Blob([r.html], { type: 'text/html' }));
-    a.download = r.file;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
-    await recordVersion(page, version);
+    const size = `Comment ${r.comments} · ${(r.html.length / 1048576).toFixed(1)}MB`;
+    let saved = '';
+    if (h) {
+      try {
+        await writeFile(h, r.html);
+        saved = h.name;
+      } catch (err) {
+        fail = (err as Error).message;
+        await forgetHandle(link);
+      }
+    }
+    if (!saved) download(r.html, r.file);
+    await recordVersion(link, version);
     if (signature) await send({ t: 'setSig', sig: signature });
-    exForm.hidden = true;
-    say(`내보냄 — ${r.file} · Comment ${r.comments} · ${(r.html.length / 1048576).toFixed(1)}MB`);
+    exVer.value = version;
+    closeSave();
+    if (saved) say(`저장 — ${saved} · ${size}`);
+    else if (fail) say(`파일에 쓰지 못했습니다 — ${fail}\n내려받음 — ${r.file} · ${size}`, true);
+    else say(`내려받음 — ${r.file} · ${size}`);
   } catch (err) {
-    say(`내보내지 못했습니다 — ${(err as Error).message}`, true);
+    say(`저장하지 못했습니다 — ${(err as Error).message}`, true);
+  } finally {
+    saving = false;
   }
-};
+}
 
 /* ── 바뀜 따라가기 ────────────────────────────────────────────────── */
 chrome.runtime.onMessage.addListener((m: { t: string; rec?: RecState }) => {

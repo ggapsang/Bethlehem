@@ -7,20 +7,20 @@
   <header class="head">
     <button class="btn ico" id="pick" title="피커 (Alt+Shift+C)" aria-label="피커"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5"/><path d="M8 1v3M8 12v3M1 8h3M12 8h3"/><circle cx="8" cy="8" r="1.2" fill="currentColor" stroke="none"/></svg></button>
     <button class="btn ico rec" id="rec" title="녹화 (Alt+Shift+R)" aria-label="녹화"></button>
-    <button class="btn primary" id="export">내보내기</button>
+    <span class="save-wrap">
+      <button class="btn ico primary" id="save" type="button" title="저장" aria-label="저장" aria-haspopup="menu" aria-expanded="false"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.5a1 1 0 0 1 1-1h7.6l2.4 2.4v7.6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z"/><path d="M5 2.5v3h5v-3M4.75 13.5V9.5h6.5v4"/></svg></button>
+      <form class="pop save-pop" id="save-pop" role="menu" aria-label="저장" hidden>
+        <label class="bar"><span class="lbl">버전</span><input class="field" id="ex-ver" maxlength="20" placeholder="0.1" aria-label="버전" /></label>
+        <label class="bar"><input type="checkbox" id="ex-sig-on" /><span class="lbl">이름 넣기</span><input class="field" id="ex-sig" maxlength="40" disabled aria-label="이름" /></label>
+        <div class="pop-sep"></div>
+        <button class="pop-item" id="save-now" type="submit" role="menuitem">저장<span class="grow"></span><span class="kbd">Ctrl+S</span></button>
+        <div class="pop-file" id="save-file" hidden></div>
+        <button class="pop-item" id="save-as" type="button" role="menuitem">다른 이름으로 저장<span class="grow"></span><span class="kbd">Ctrl+Shift+S</span></button>
+      </form>
+    </span>
     <span class="grow"></span>
     <button class="theme" id="theme" type="button" title="테마" aria-label="테마"><span class="sw"><i></i></span></button>
   </header>
-
-  <form class="box ex" id="ex-form" hidden>
-    <label class="bar"><span class="lbl">버전</span><input class="field" id="ex-ver" maxlength="20" /></label>
-    <label class="bar"><input type="checkbox" id="ex-sig-on" /><span class="lbl">이름 넣기</span><input class="field" id="ex-sig" maxlength="40" disabled /></label>
-    <div class="bar">
-      <span class="grow"></span>
-      <button class="btn small" type="button" id="ex-cancel">취소</button>
-      <button class="btn small primary" type="submit">내보내기</button>
-    </div>
-  </form>
 
   <div class="note-msg" id="msg"></div>
 

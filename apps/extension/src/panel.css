@@ -1,6 +1,8 @@
 /* 사이드 패널 — 테라리움 styles.css 의 토큰. 패널 폭은 사용자가 끌어 바꾸므로 어느 폭에서도 줄이 넘치지 않게 */
 :root {
   --accent: #F86517; --accent-hover: #F14D0D; --accent-soft: #FFF4EC; --bg: #FFFFFF; --bg-2: #F5F5F4; --text: #1C1917; --text-2: #57534E; --border: #E7E5E4; --danger: #dc2626;
+  /* 모서리 — 한 단계만: 단추 · 입력 · 카드 · 묶음 6px(메모 카드와 같다), 안쪽 조각(그림 · 영상) 4px, 동그란 것 999px */
+  --r: 6px; --r-in: 4px; --r-round: 999px;
   --font: "Pretendard Variable", Pretendard, "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif;
   color-scheme: light dark;
 }
@@ -19,7 +21,7 @@ body { margin: 0 -6px; background: var(--bg); color: var(--text); font: 13px/1.5
 [hidden] { display: none !important; }
 .head { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--bg); z-index: 2; }
 .grow { flex: 1; }
-.btn { border: 1px solid var(--border); background: transparent; color: var(--text); border-radius: 8px; padding: 4px 10px; font: 600 12px/18px var(--font); cursor: pointer; white-space: nowrap; }
+.btn { border: 1px solid var(--border); background: transparent; color: var(--text); border-radius: var(--r); padding: 4px 10px; font: 600 12px/18px var(--font); cursor: pointer; white-space: nowrap; }
 .btn:hover { background: var(--bg-2); }
 .btn.small { padding: 2px 8px; font-size: 12px; }
 .btn.icon { border-color: transparent; padding: 0 6px; color: var(--text-2); }
@@ -29,21 +31,20 @@ body { margin: 0 -6px; background: var(--bg); color: var(--text); font: 13px/1.5
 .btn.is-on { background: var(--text); color: var(--bg); border-color: transparent; }
 .btn.rec.is-on { background: var(--danger); color: #fff; }
 .btn:disabled { opacity: .45; cursor: default; }
-.field { width: 100%; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; padding: 5px 8px; outline: none; resize: vertical; }
+.field { width: 100%; border: 1px solid var(--border); border-radius: var(--r); background: var(--bg); color: var(--text); font: inherit; padding: 5px 8px; outline: none; resize: vertical; }
 .field:focus { border-color: var(--accent); }
 .field:disabled { opacity: .5; }
 select.field { padding: 4px 6px; }
+input[type="checkbox"] { accent-color: var(--accent); }
 .bar { display: flex; align-items: center; gap: 8px; padding: 6px 12px 0; }
-.box .bar { padding: 6px 0 0; }
-.box { margin: 8px 12px 0; padding: 4px 10px 10px; border: 1px solid var(--border); border-radius: 10px; }
 .lbl { flex: none; color: var(--text-2); font-size: 12px; font-weight: 600; }
 .editor { display: flex; flex-direction: column; gap: 6px; }
 .editor .bar { padding: 0; }
-.editor.inline { margin: 8px 12px 0; padding: 8px; border: 1px solid var(--accent); border-radius: 10px; }
-.note-msg { padding: 6px 12px 0; color: var(--text-2); font-size: 12px; word-break: break-all; }
+.editor.inline { margin: 8px 12px 0; padding: 8px; border: 1px solid var(--accent); border-radius: var(--r); }
+.note-msg { padding: 6px 12px 0; color: var(--text-2); font-size: 12px; word-break: break-all; white-space: pre-line; }
 .note-msg:empty { display: none; }
 .note-msg.is-err { color: var(--danger); }
-.link { margin: 10px 12px 0; border: 1.5px solid var(--accent); border-radius: 12px; overflow: hidden; }
+.link { margin: 10px 12px 0; border: 1.5px solid var(--accent); border-radius: var(--r); overflow: hidden; }
 .link .bar { padding: 8px 10px 0; }
 .link .editor.inline { margin: 8px 10px 0; }
 .link-head { display: flex; align-items: baseline; gap: 8px; padding: 8px 10px; background: var(--accent-soft); border-bottom: 1px solid var(--border); }
@@ -52,7 +53,7 @@ select.field { padding: 4px 6px; }
 #memos { padding: 10px 10px 0; }
 #memos:empty { display: none; }
 main { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 12px; }
-.group { border: 1px solid var(--border); border-radius: 10px; }
+.group { border: 1px solid var(--border); border-radius: var(--r); }
 .group-head { display: flex; align-items: center; gap: 4px; padding: 4px 6px; cursor: pointer; user-select: none; }
 .group-head .caret { width: 14px; color: var(--text-2); flex: none; }
 .group-head .name { font-weight: 700; font-size: 12px; word-break: break-word; }
@@ -60,14 +61,14 @@ main { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 12px; 
 .group-body { display: flex; flex-direction: column; gap: 8px; padding: 0 8px 8px; }
 .group.is-closed .group-body { display: none; }
 .name-in { padding: 2px 6px; font-size: 12px; }
-.card { border: 1px solid var(--border); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 6px; background: var(--bg); }
+.card { border: 1px solid var(--border); border-radius: var(--r); padding: 10px; display: flex; flex-direction: column; gap: 6px; background: var(--bg); }
 .card-head { display: flex; gap: 6px; align-items: baseline; }
 .card-head .fold { flex: none; padding: 0 2px; font-size: 11px; line-height: 18px; }
 .card.is-folded { padding: 6px 10px; }
 .card.is-folded .card-head { align-items: center; }
 .card.is-folded .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .title.is-body { font-weight: 400; color: var(--text-2); }
-.no { display: inline-flex; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; align-items: center; justify-content: center; background: var(--text); color: var(--bg); font-weight: 700; font-size: 12px; flex: none; }
+.no { display: inline-flex; min-width: 22px; height: 22px; padding: 0 6px; border-radius: var(--r-round); align-items: center; justify-content: center; background: var(--text); color: var(--bg); font-weight: 700; font-size: 12px; flex: none; }
 .title { font-weight: 700; word-break: break-word; }
 .meta { color: var(--text-2); font-size: 12px; }
 .body { white-space: pre-wrap; word-break: break-word; }
@@ -93,6 +94,15 @@ main { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 12px; 
 .done-toggle { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; }
 .done-toggle svg { width: 14px; height: 14px; }
 .done-toggle.is-on { color: var(--accent); }
+/* 저장 — 디스켓 단추 하나, 누르면 버전 · 이름 넣기 · 저장 · 다른 이름으로 저장 */
+.save-wrap { position: relative; display: inline-flex; flex: none; }
+.pop { position: absolute; left: 0; top: calc(100% + 4px); z-index: 5; width: min(250px, calc(100vw - 24px)); padding: 2px 0 4px; background: var(--card, var(--bg)); border: 1px solid var(--border); border-radius: var(--r); box-shadow: 0 8px 24px rgb(0 0 0 / .16); }
+.pop .bar { padding: 8px 10px 0; }
+.pop-sep { height: 1px; margin: 8px 0 4px; background: var(--border); }
+.pop-item { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; border-radius: 0; background: transparent; color: var(--text); font: 600 12px/18px var(--font); padding: 6px 10px; text-align: left; cursor: pointer; }
+.pop-item:hover, .pop-item:focus-visible { background: var(--bg-2); outline: none; }
+.pop-file { padding: 0 10px 4px; margin-top: -4px; color: var(--text-2); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kbd { color: var(--text-2); font-size: 11px; font-weight: 400; }
 /* 끌어 놓기 — 카드 사이 선 · 그룹 머리 밝히기 */
 .card[draggable='true'] { cursor: grab; }
 .card.is-dragging { opacity: .45; }
@@ -102,15 +112,15 @@ body.dragging .card > *, body.dragging .group-head > * { pointer-events: none; }
 .group.is-dragging { opacity: .45; }
 .group.drop-before > .group-head { box-shadow: 0 -3px 0 0 var(--accent); }
 .group.drop-after > .group-head { box-shadow: 0 3px 0 0 var(--accent); }
-.group.drop-in > .group-head { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); border-radius: 10px; }
-main.drop-in, .bar.drop-in { box-shadow: inset 0 0 0 1.5px var(--accent); border-radius: 10px; }
-video { display: block; width: 100%; border-radius: 8px; background: #000; }
+.group.drop-in > .group-head { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); border-radius: var(--r); }
+main.drop-in, .bar.drop-in { box-shadow: inset 0 0 0 1.5px var(--accent); border-radius: var(--r); }
+video { display: block; width: 100%; border-radius: var(--r-in); background: #000; }
 
 /* 테마 — 머리 오른쪽 끝의 두 색 동그라미를 누르면 테라리움 ↔ 기본 (chrome.storage.local theme). 단색만, 그라데이션 없음 */
-.theme { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 1px solid rgba(20, 32, 26, .18); border-radius: 999px; background: #FFFFFF; cursor: pointer; }
-.theme:hover { border-color: #3F7D2B; box-shadow: 0 0 0 1px #3F7D2B inset; }
+.theme { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 1px solid rgba(20, 32, 26, .18); border-radius: var(--r-round); background: #FFFFFF; cursor: pointer; }
+.theme:hover { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
 .theme:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.theme .sw { position: relative; display: block; width: 14px; height: 14px; border-radius: 999px; overflow: hidden; background: #E7E5E4; box-shadow: 0 0 0 1px rgba(20, 32, 26, .12); }
+.theme .sw { position: relative; display: block; width: 14px; height: 14px; border-radius: var(--r-round); overflow: hidden; background: #E7E5E4; box-shadow: 0 0 0 1px rgba(20, 32, 26, .12); }
 .theme .sw i { position: absolute; left: 0; top: 0; bottom: 0; width: 50%; background: #3F7D2B; }
 :root[data-theme='terrarium'] {
   color-scheme: light;
@@ -120,16 +130,15 @@ video { display: block; width: 100%; border-radius: 8px; background: #000; }
 :root[data-theme='terrarium'] body { padding-bottom: 8px; }
 :root[data-theme='terrarium'] body::after { content: ''; position: fixed; left: 0; right: 0; bottom: 0; height: 8px; background: #3A2E26; pointer-events: none; }
 :root[data-theme='terrarium'] .head { background: var(--card); border-bottom-color: var(--border); }
-:root[data-theme='terrarium'] .btn { background: var(--card); border-color: rgba(20, 32, 26, .18); border-radius: 999px; font-weight: 500; }
+:root[data-theme='terrarium'] .btn { background: var(--card); border-color: rgba(20, 32, 26, .18); font-weight: 500; }
 :root[data-theme='terrarium'] .btn:hover { background: var(--bg-2); }
 :root[data-theme='terrarium'] .btn.icon { background: transparent; border-color: transparent; }
 :root[data-theme='terrarium'] .btn.primary { background: var(--accent); border-color: var(--accent); color: #F4F8F0; }
 :root[data-theme='terrarium'] .btn.primary:hover { background: var(--accent-hover); }
 :root[data-theme='terrarium'] .btn.rec.is-on { background: var(--danger); color: #F4F8F0; }
 :root[data-theme='terrarium'] .field { background: var(--field); border-color: rgba(20, 32, 26, .16); }
-:root[data-theme='terrarium'] .field:focus { border-color: #8CC152; }
-:root[data-theme='terrarium'] .link, :root[data-theme='terrarium'] .group, :root[data-theme='terrarium'] .box { background: var(--card); border-color: var(--border); border-radius: 16px; }
+:root[data-theme='terrarium'] .link, :root[data-theme='terrarium'] .group { background: var(--card); border-color: var(--border); }
 :root[data-theme='terrarium'] .link { border-width: 1px; }
-:root[data-theme='terrarium'] .card { background: var(--card); border-radius: 14px; }
+:root[data-theme='terrarium'] .card { background: var(--card); }
 :root[data-theme='terrarium'] .no { background: var(--accent); color: #F4F8F0; }
-:root[data-theme='terrarium'] .editor.inline { border-color: #8CC152; background: var(--card); }
+:root[data-theme='terrarium'] .editor.inline { background: var(--card); }

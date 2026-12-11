@@ -2,10 +2,11 @@
  *
  *   npx tsx tests/ext-export.ts
  *
- * 가짜 Comment 로 문서를 만들고 serializeManna → parseManna 로 되읽어 화면 수 · 그룹 · 쓴 사람(서명 있을 때 · 없을 때) · 버전 · 파일 이름을 본다. */
+ * 가짜 Comment 로 문서를 만들고 serializeManna → parseManna 로 되읽어 화면 수 · 그룹 · 쓴 사람(서명 있을 때 · 없을 때) · 버전 · 파일 이름을 본다.
+ * 버전은 사용자가 친 그대로(프로그램처럼 저절로 올리지 않는다), 비우면 0.1. */
 import assert from 'node:assert/strict';
 import { parseManna, serializeManna } from '@core';
-import { buildLinkDoc, linkFileName, nextVersion, type LinkComment, type LinkInput } from '../apps/extension/src/export';
+import { buildLinkDoc, fileNameFor, linkFileName, versionOr, type LinkComment, type LinkInput } from '../apps/extension/src/export';
 
 const PAGE = 'https://example.com/app/list';
 const t = '2026-12-10T00:00:00.000Z';
@@ -66,12 +67,20 @@ assert.deepEqual(n.screens[0].annotations.map((a) => a.author), ['', '김', '', 
 assert.equal(n.changelog.at(-1)?.author, '');
 assert.deepEqual(n.participants.map((p) => p.name).sort(), ['김', '이']);
 
-// 파일 이름 · 다음 버전
+// 파일 이름 · 버전 — 친 그대로, 비우면 0.1 (저절로 올리지 않는다)
 assert.equal(linkFileName('목록 화면', 'v0.4.0'), '목록 화면_v0.4.0.terr.html');
 assert.equal(linkFileName('a/b:c', '0.5.0'), 'a_b_c_v0.5.0.terr.html');
-assert.equal(nextVersion(null), '0.1.0');
-assert.equal(nextVersion('0.4.0'), '0.5.0');
-assert.equal(nextVersion('v0.9.3'), '0.10.0');
-assert.equal(nextVersion('1.2'), '1.3');
+assert.equal(linkFileName('목록', ''), '목록_v0.1.terr.html');
+assert.equal(versionOr(null), '0.1');
+assert.equal(versionOr('  '), '0.1');
+assert.equal(versionOr('v0.9.3'), '0.9.3');
+assert.equal(versionOr('1.2'), '1.2');
+assert.equal(fileNameFor({ title: ' ', page: PAGE, version: 'v2' }), 'example.com_app_list_v2.terr.html');
+assert.equal(fileNameFor({ title: '목록 화면', page: PAGE, version: '' }), '목록 화면_v0.1.terr.html');
+{
+  const e = roundTrip({ ...input(), version: '' });
+  assert.equal(e.meta.version, '0.1');
+  assert.equal(e.changelog.at(-1)?.version, '0.1');
+}
 
 console.log('ext-export: 통과');

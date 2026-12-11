@@ -67,22 +67,16 @@ const hostOf = (url: string) => {
 /** 버전 글자 — 앞의 v 는 뗀다(프로그램은 meta.version 에 숫자만 두고 화면 · 파일 이름에 v 를 붙인다) */
 export const cleanVersion = (v: string): string => v.trim().replace(/^v/i, '').trim();
 
+/** 버전 — 프로그램처럼 사용자가 친다. 비우면 0.1 (프로그램 새 문서 · 툴바의 버전 칸과 같다, 저절로 올리지 않는다) */
+export const DEFAULT_VERSION = '0.1';
+export const versionOr = (v: string | null | undefined): string => cleanVersion(v ?? '') || DEFAULT_VERSION;
+
 /** 파일 이름 — 프로그램과 같은 `제목_v버전.terr.html` */
 export function linkFileName(title: string, version: string): string {
-  return `${safe(title) || '테라리움'}_v${safe(cleanVersion(version))}.terr.html`;
+  return `${safe(title) || '테라리움'}_v${safe(versionOr(version))}.terr.html`;
 }
 
-/** 다음 버전 — 없으면 0.1.0, 있으면 둘째 자리를 하나 올리고 뒤는 0 으로 (0.4.0 → 0.5.0, 0.4 → 0.5, 1.2.3 → 1.3.0) */
-export function nextVersion(v: string | null): string {
-  if (v == null) return '0.1.0';
-  const s = cleanVersion(v);
-  const m = /^(\d+)\.(\d+)((?:\.\d+)*)$/.exec(s);
-  if (m) return `${m[1]}.${Number(m[2]) + 1}${m[3].replace(/\d+/g, '0')}`;
-  if (/^\d+$/.test(s)) return `${s}.1`;
-  return '0.1.0';
-}
-
-/* ── 페이지마다 마지막으로 내보낸 버전 — chrome.storage.local 의 exportVersions ── */
+/* ── 페이지마다 마지막으로 저장한 버전 — chrome.storage.local 의 exportVersions (다음에 그대로 채운다) ── */
 type VersionMap = Record<string, string>;
 async function versions(): Promise<VersionMap> {
   const r = await chrome.storage.local.get('exportVersions');
@@ -93,7 +87,7 @@ export async function lastVersion(page: string): Promise<string | null> {
 }
 export async function recordVersion(page: string, v: string): Promise<void> {
   const map = await versions();
-  map[page] = cleanVersion(v);
+  map[page] = versionOr(v);
   await chrome.storage.local.set({ exportVersions: map });
 }
 
@@ -166,11 +160,16 @@ function touchAll(doc: MannaDoc): void {
     }
 }
 
+const docTitle = (input: Pick<LinkInput, 'title' | 'page'>) => input.title.trim() || pathOf(input.page);
+
+/** 저장할 파일 이름 — 문서를 만들기 전에(파일 고르기는 누른 순간에 해야 한다) */
+export const fileNameFor = (input: Pick<LinkInput, 'title' | 'page' | 'version'>): string => linkFileName(docTitle(input), versionOr(input.version));
+
 /** 링크 하나의 문서 — 순수 함수(저장소 · 크롬 없이 돈다) */
 export function buildLinkDoc(input: LinkInput, at = new Date().toISOString()): MannaDoc {
-  const version = cleanVersion(input.version) || nextVersion(null);
+  const version = versionOr(input.version);
   const signature = input.signature?.trim() || undefined;
-  const title = input.title.trim() || pathOf(input.page);
+  const title = docTitle(input);
   const doc = newDoc(title);
   doc.meta.version = version;
 

@@ -157,17 +157,17 @@ const CSS = `
 .terr-att-file { display: none !important; }
 .terr-att-thumbs { display: flex; flex-wrap: wrap; gap: 6px; }
 .terr-att-thumbs[hidden], .terr-att-strip[hidden] { display: none !important; }
-.terr-att-thumb { position: relative; width: 56px; height: 56px; border: 1px solid var(--border, #E7E5E4); border-radius: 8px; overflow: hidden; background: var(--field, var(--bg-2, #F5F5F4)); }
+.terr-att-thumb { position: relative; width: 56px; height: 56px; border: 1px solid var(--border, #E7E5E4); border-radius: var(--r-in, 4px); overflow: hidden; background: var(--field, var(--bg-2, #F5F5F4)); }
 .terr-att-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .terr-att-x {
   position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%;
   background: rgb(28 25 23 / .75); color: #fff; font: 600 12px/18px system-ui, sans-serif; text-align: center; cursor: pointer;
 }
-.terr-att-x:hover { background: var(--accent, #F86517); }
-.terr-att-drop { outline: 2px dashed var(--accent, #F86517); outline-offset: -2px; }
+.terr-att-x:hover { background: var(--accent, #3F7D2B); }
+.terr-att-drop { outline: 2px dashed var(--accent, #3F7D2B); outline-offset: -2px; }
 .terr-att-view { display: flex; flex-wrap: wrap; gap: 6px; }
 .terr-att-view[hidden] { display: none !important; }
-.terr-att-img { padding: 0; max-width: 100%; border: 1px solid var(--border, #E7E5E4); border-radius: 8px; overflow: hidden; background: var(--field, var(--bg-2, #F5F5F4)); cursor: zoom-in; }
+.terr-att-img { padding: 0; max-width: 100%; border: 1px solid var(--border, #E7E5E4); border-radius: var(--r-in, 4px); overflow: hidden; background: var(--field, var(--bg-2, #F5F5F4)); cursor: zoom-in; }
 .terr-att-img img { display: block; height: 96px; width: auto; max-width: 100%; object-fit: contain; }
 .terr-att-img.is-big { flex-basis: 100%; cursor: zoom-out; }
 .terr-att-img.is-big img { height: auto; width: 100%; }
