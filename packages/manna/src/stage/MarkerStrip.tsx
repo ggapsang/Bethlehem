@@ -46,7 +46,7 @@ export function MarkerStrip() {
         data-id={a.id}
         data-state={st}
         aria-pressed={on}
-        title={`${displayNo(scr, a)} · ${whoText(a)} · ${a.done ? '완료 · ' : ''}${MARK_LABEL[st]}${first ? ` — ${first.slice(0, 60)}` : ''}`}
+        title={`${[displayNo(scr, a), whoText(a), a.done && '완료', MARK_LABEL[st]].filter(Boolean).join(' · ')}${first ? ` — ${first.slice(0, 60)}` : ''}`}
         onClick={() => (on && !popHidden.peek() ? (selected.value = null) : openComment(a))}
         onPointerEnter={() => (hovered.value = a.id)}
         onPointerLeave={() => (hovered.value = null)}

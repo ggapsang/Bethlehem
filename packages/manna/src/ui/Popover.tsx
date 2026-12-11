@@ -1,6 +1,6 @@
 /* 대상 옆 팝업 — 새 Comment 쓰기와 Comment 보기·답글. 시선을 오른쪽 패널로 옮기지 않아도 된다 */
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import type { RefObject } from 'preact';
+import type { ComponentChildren, RefObject } from 'preact';
 import { createPortal } from 'preact/compat';
 import { Camera, Circle, Copy, FileOutput, Film, MonitorPlay, Pin, Square, Trash2, X } from 'lucide-preact';
 import type { Annotation, Clip } from '@core';
@@ -13,7 +13,7 @@ import { CommentLinks } from '../stage/Links';
 import { copyCommentLink } from '../links';
 import { exportComments } from '../export-comments';
 import { MarkdownEditor } from './editor/MarkdownEditor';
-import { AnnImages } from './AnnImages';
+import { AnnImage, AnnImages } from './AnnImages';
 import { PeopleList, Who } from './Who';
 import { ago } from './labels';
 
@@ -315,7 +315,60 @@ export function RecordingBar() {
   );
 }
 
-export function Detail({ a, host }: { a: Annotation; host: Host }) {
+/** 완료 · 링크 복사 · 내보내기 — 팝업 머리줄과 캡처 모음의 펼친 보기가 함께 쓴다 */
+export function DetailTools({ a }: { a: Annotation }) {
+  const scr = screen.value!;
+  return (
+    <>
+      <label class={`done-label ${a.done ? 'is-on' : ''}`} title={a.done ? `${a.done.by} · ${ago(a.done.at)}` : '완료 — 지우지 않고 숨긴다'}>
+        <input type="checkbox" checked={!!a.done} onChange={() => toggleDone(a)} /> 완료
+      </label>
+      <button type="button" class="btn-icon btn-xs" aria-label="링크 복사" title="링크 복사 — 자유 노트에 붙여 넣으면 눌러서 이 Comment 로 간다" onClick={() => copyCommentLink(scr.id, a.id)}><Copy {...ICON} size={15} /></button>
+      <button type="button" class="btn-icon btn-xs" aria-label="이 Comment 내보내기" title="이 Comment 만 HTML 한 장으로 내보내기 — 캡처 · 영상 · 본문 · 답글" onClick={() => exportComments(scr, [a])}><FileOutput {...ICON} size={15} /></button>
+    </>
+  );
+}
+
+/** 제목 칸 — 펼친 보기에서는 긴 제목도 다 보이게 줄을 바꿔 늘어난다 (Enter 는 줄바꿈 대신 마침) */
+function TitleBox({ a }: { a: Annotation }) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const grow = () => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  };
+  useLayoutEffect(grow, [a.id]);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver(grow);
+    ro.observe(el.parentElement ?? el);
+    return () => ro.disconnect();
+  }, [a.id]);
+  return (
+    <textarea
+      ref={ref}
+      key={`t-${a.id}`}
+      rows={1}
+      class="input title-input title-wrap"
+      placeholder="제목 (없어도 됩니다)"
+      aria-label="Comment 제목"
+      defaultValue={a.title ?? ''}
+      onInput={grow}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.currentTarget.blur();
+        }
+      }}
+      onChange={(e) => editTitle(a, e.currentTarget.value.replace(/\s*\n\s*/g, ' '))}
+    />
+  );
+}
+
+/** Comment 보기 — 팝업에서, 또는 캡처 모음의 펼친 보기에서(view: 글 → 그림 · 영상 차례, 그림 · 영상은 view.shot 과 함께 .gal-media 에) */
+export function Detail({ a, host, view }: { a: Annotation; host: Host; view?: { shot: ComponentChildren } }) {
   rev.value; // 문서는 제자리에서 고치므로 props 가 같아도 다시 그려야 한다
   const me = user.value ?? '';
   const mine = a.author === me || host.author;
@@ -329,34 +382,38 @@ export function Detail({ a, host }: { a: Annotation; host: Host }) {
     reply.current = '';
     setReplyKey((k) => k + 1);
   };
+  const clips = (a.clips ?? []).map((c) => <ClipView key={c.id} clip={c} canRemove={c.author === me || host.author} onRemove={() => removeClip(a, c.id)} autoPlay={!!view} />);
 
   return (
-    <div class="detail">
-      <div class="row detail-head pop-drag" title="끌어서 옮기기">
-        <span class={`no ${a.anchor ? '' : 'no-screen'}`}>{displayNo(scr, a)}</span>
-        <Who a={a} />
-        <span class="grow" />
-        <label class={`done-label ${a.done ? 'is-on' : ''}`} title={a.done ? `${a.done.by} · ${ago(a.done.at)}` : '완료 — 지우지 않고 숨긴다'}>
-          <input type="checkbox" checked={!!a.done} onChange={() => toggleDone(a)} /> 완료
-        </label>
-        <button type="button" class="btn-icon btn-xs" aria-label="링크 복사" title="링크 복사 — 자유 노트에 붙여 넣으면 눌러서 이 Comment 로 간다" onClick={() => copyCommentLink(scr.id, a.id)}><Copy {...ICON} size={15} /></button>
-        <button type="button" class="btn-icon btn-xs" aria-label="이 Comment 내보내기" title="이 Comment 만 HTML 한 장으로 내보내기 — 캡처 · 영상 · 본문 · 답글" onClick={() => exportComments(scr, [a])}><FileOutput {...ICON} size={15} /></button>
-        <button type="button" class="btn-icon btn-xs" aria-label="닫기" title="팝업 닫기 (선택은 그대로)" onClick={() => (popHidden.value = true)}><X {...ICON} /></button>
-      </div>
+    <div class={`detail ${view ? 'detail-view' : ''}`}>
+      {!view && (
+        <div class="row detail-head pop-drag" title="끌어서 옮기기">
+          <span class={`no ${a.anchor ? '' : 'no-screen'}`}>{displayNo(scr, a)}</span>
+          <Who a={a} />
+          <span class="grow" />
+          <DetailTools a={a} />
+          <button type="button" class="btn-icon btn-xs" aria-label="닫기" title="팝업 닫기 (선택은 그대로)" onClick={() => (popHidden.value = true)}><X {...ICON} /></button>
+        </div>
+      )}
       {mine ? (
-        <input
-          key={`t-${a.id}`}
-          class="input title-input"
-          placeholder="제목 (없어도 됩니다)"
-          aria-label="Comment 제목"
-          defaultValue={a.title ?? ''}
-          onChange={(e) => editTitle(a, e.currentTarget.value)}
-        />
+        view ? (
+          <TitleBox a={a} />
+        ) : (
+          <input
+            key={`t-${a.id}`}
+            class="input title-input"
+            placeholder="제목 (없어도 됩니다)"
+            aria-label="Comment 제목"
+            defaultValue={a.title ?? ''}
+            onChange={(e) => editTitle(a, e.currentTarget.value)}
+          />
+        )
       ) : (
         a.title && <h3 class="detail-title">{a.title}</h3>
       )}
+      {view && <Who a={a} />}
       <label class="assignee-row">
-        <span class="assignee-from">{a.author} →</span>
+        {a.author && <span class="assignee-from">{a.author} →</span>}
         <input
           key={`w-${a.id}`}
           class="input input-sm assignee-input"
@@ -380,27 +437,43 @@ export function Detail({ a, host }: { a: Annotation; host: Host }) {
         )}
       </label>
       <PeopleList />
-      <MarkdownEditor
-        key={a.id}
-        value={a.body}
-        editable={mine}
-        allowCheck
-        minRows={5}
-        autoFocus={mine && !a.body && !a.title}
-        onChange={(t) => editBody(a, t)}
-        placeholder={mine ? 'Comment' : ''}
-        label={`${a.id} Comment 본문`}
-        class="body-editor"
-      />
-      <AnnImages images={a.images} />
-      {(a.clips ?? []).map((c) => <ClipView key={c.id} clip={c} canRemove={c.author === me || host.author} onRemove={() => removeClip(a, c.id)} />)}
+      {(!view || mine || a.body.trim()) && (
+        <MarkdownEditor
+          key={a.id}
+          value={a.body}
+          editable={mine}
+          allowCheck
+          minRows={view ? 2 : 5}
+          autoFocus={mine && !a.body && !a.title}
+          onChange={(t) => editBody(a, t)}
+          placeholder={mine ? 'Comment' : ''}
+          label={`${a.id} Comment 본문`}
+          class="body-editor"
+        />
+      )}
+      {view ? (
+        <div class="gal-media">
+          {view.shot && a.shot && <div class="gal-m" style={{ '--r': String(a.shot.w / a.shot.h), flexGrow: a.shot.w / a.shot.h }}>{view.shot}</div>}
+          {(a.clips ?? []).map((c, i) => (
+            <div key={c.id} class="gal-m" style={{ '--r': String(c.w / c.h), flexGrow: c.w / c.h }}>{clips[i]}</div>
+          ))}
+          {(a.images ?? []).map((im) => (
+            <div key={im.sha} class="gal-m" style={{ '--r': String(im.w && im.h ? im.w / im.h : 1), flexGrow: im.w && im.h ? im.w / im.h : 1 }}><AnnImage img={im} /></div>
+          ))}
+        </div>
+      ) : (
+        <>
+          <AnnImages images={a.images} />
+          {clips}
+        </>
+      )}
       <CommentLinks screenId={scr.id} ann={a.id} />
       {user.value && <RecordButton label="화면 녹화 추가 — 조작 포함" />}
       {a.replies.length > 0 && (
         <ol class="replies">
           {a.replies.map((r) => (
             <li key={r.id} class="reply">
-              <span class="reply-meta">{r.author} · {ago(r.at)}</span>
+              <span class="reply-meta">{r.author ? `${r.author} · ` : ''}{ago(r.at)}</span>
               <MarkdownEditor value={r.body} editable={r.author === me} allowCheck onChange={(t) => editReply(a, r.id, t)} label="답글" />
             </li>
           ))}
@@ -431,13 +504,13 @@ export function Detail({ a, host }: { a: Annotation; host: Host }) {
   );
 }
 
-function ClipView({ clip, canRemove, onRemove }: { clip: Clip; canRemove: boolean; onRemove: () => void }) {
+function ClipView({ clip, canRemove, onRemove, autoPlay }: { clip: Clip; canRemove: boolean; onRemove: () => void; autoPlay?: boolean }) {
   const src = useBlobUrl(clip.sha, clip.type);
   return (
     <figure class="clip">
-      {src ? <video src={src} controls loop muted playsInline style={{ aspectRatio: `${clip.w} / ${clip.h}` }} /> : <div class="clip-missing">클립을 불러오는 중…</div>}
+      {src ? <video src={src} controls loop muted playsInline autoPlay={autoPlay} style={{ aspectRatio: `${clip.w} / ${clip.h}` }} /> : <div class="clip-missing">클립을 불러오는 중…</div>}
       <figcaption class="row muted small">
-        <Film {...ICON} size={14} /> {(clip.ms / 1000).toFixed(1)}초 · {clip.author}
+        <Film {...ICON} size={14} /> {(clip.ms / 1000).toFixed(1)}초{clip.author ? ` · ${clip.author}` : ''}
         <span class="grow" />
         {canRemove && <button type="button" class="btn-icon btn-xs" aria-label="클립 지우기" onClick={onRemove}><X {...ICON} size={14} /></button>}
       </figcaption>

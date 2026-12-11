@@ -261,6 +261,50 @@ export const docSpecs: Spec[] = [
       await page.click('button[aria-label="번호 순서대로 보기"]');
       const flat = () => page.$$eval('.gallery .gal-item .no', (els) => els.map((e) => e.textContent).join('.'));
       check('순서대로 보기 — 캡처 모음 · 마커 줄 모두 번호 순서, 그룹 이름이 붙는다', !!(await until(async () => (await flat()) === '1.2.3.4', 3000)) && (await strip()) === '1,2,3,4' && (await page.$$('.gallery .chip-group')).length === 2, `${await flat()} / ${await strip()}`);
+
+      // 카드 — 글이 위 · 제목은 줄이지 않는다 · 오른쪽 아래 모서리로 크기(두 번 눌러 되돌림)
+      const card = await page.$eval('.gal-item', (e) => {
+        const t = e.querySelector('.gal-title')!;
+        const s = getComputedStyle(t);
+        return { above: t.getBoundingClientRect().bottom <= e.querySelector('.gal-shot')!.getBoundingClientRect().top, wraps: s.whiteSpace !== 'nowrap' && s.textOverflow !== 'ellipsis', handle: !!e.querySelector('.gal-rs') };
+      });
+      check('카드 — 글이 그림 위 · 제목 줄임 없음 · 크기 손잡이', card.above && card.wraps && card.handle, JSON.stringify(card));
+      const w0 = await page.$eval('.gal-item', (e) => e.getBoundingClientRect().width);
+      await page.hover('.gal-item');
+      const rs = (await (await page.$('.gal-item .gal-rs'))!.boundingBox())!;
+      await page.mouse.move(rs.x + rs.width / 2, rs.y + rs.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(rs.x - 80, rs.y + 60, { steps: 5 });
+      await page.mouse.up();
+      const w1 = await page.$eval('.gal-item', (e) => e.getBoundingClientRect().width);
+      const kept = await page.evaluate(() => Object.keys(localStorage).some((k) => k.startsWith('terr.galCards.') && localStorage.getItem(k)!.includes('"cards"')));
+      check('모서리를 끌면 카드 크기가 바뀌고 기억한다 · 펼치지 않는다', Math.abs(w1 - (w0 - 80 - rs.width / 2)) < 4 && kept && !(await page.$('.gal-view')), `${w0} → ${w1}`);
+      await page.dblclick('.gal-item .gal-rs');
+      check('두 번 누르면 되돌린다', !!(await until(async () => Math.abs((await page.$eval('.gal-item', (e) => e.getBoundingClientRect().width)) - w0) < 2, 2000)) && !(await page.$('.gal-view')));
+
+      // 펼친 보기 — 글이 위, 그림은 남은 높이 안. ← 목록 · Esc · 브라우저 뒤로 · ← →
+      await page.click('.gal-item .gal-main');
+      const fit = await until(() => page.$eval('.gal-view', (e) => {
+        const t = e.querySelector('.detail-title, .title-input')!.getBoundingClientRect();
+        const m = e.querySelector('.gal-media')!.getBoundingClientRect();
+        const sc = document.querySelector('.stage-gallery')!.getBoundingClientRect();
+        return t.bottom <= m.top && m.bottom <= sc.bottom + 1 && !document.querySelector('.gal-grid') && !!e.querySelector('.gal-back-list');
+      }), 3000);
+      check('누르면 그 Comment 하나 — 글이 위, 그림은 화면 안 · ← 목록', !!fit);
+      const pos = () => page.textContent('.gal-pos');
+      const p1 = await pos();
+      await page.keyboard.press('ArrowRight');
+      check('→ 로 다음 Comment', !!(await until(async () => (await pos()) !== p1, 2000)), `${p1} → ${await pos()}`);
+      await page.click('.gal-back-list');
+      check('← 목록', !!(await until(async () => !!(await page.$('.gal-grid')) && !(await page.$('.gal-view')), 2000)));
+      await page.click('.gal-item .gal-main');
+      await page.waitForSelector('.gal-view');
+      await page.keyboard.press('Escape');
+      check('Esc — 목록으로', !!(await until(() => page.$('.gal-grid'), 2000)));
+      await page.click('.gal-item .gal-main');
+      await page.waitForSelector('.gal-view');
+      await page.goBack();
+      check('브라우저 뒤로 — 목록으로 (문서는 그대로)', !!(await until(() => page.$('.gal-grid'), 2000)) && !!(await page.$('.gallery')));
     },
   },
   {

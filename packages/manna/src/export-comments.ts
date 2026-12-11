@@ -117,7 +117,7 @@ export async function commentsHtml(d: MannaDoc, s: Screen, picked: Annotation[],
     if (o.clips) {
       for (const c of a.clips ?? []) {
         const u = await dataUrl(c.sha, c.type || 'video/webm');
-        if (u) clips.push(`<figure class="clip"><video src="${u}" controls loop muted playsinline></video><figcaption>녹화 ${(c.ms / 1000).toFixed(1)}초 · ${esc(c.author)} · ${esc(when(c.at))}</figcaption></figure>`);
+        if (u) clips.push(`<figure class="clip"><video src="${u}" controls loop muted playsinline></video><figcaption>녹화 ${(c.ms / 1000).toFixed(1)}초 · ${c.author ? `${esc(c.author)} · ` : ''}${esc(when(c.at))}</figcaption></figure>`);
       }
     }
     const imgs: string[] = [];
@@ -135,14 +135,14 @@ export async function commentsHtml(d: MannaDoc, s: Screen, picked: Annotation[],
     <span class="no">${no}</span>
     <div class="head">
       <div class="title">${a.title ? esc(a.title) : '<span class="muted">제목 없음</span>'}${!grouped && gname ? ` <span class="chip">${esc(gname)}</span>` : ''}</div>
-      <div class="meta"><span class="mono">${esc(tag)}</span> · ${esc(a.author)}${a.assignee ? ` → <b>${esc(a.assignee)}</b>` : ''} · ${esc(when(a.createdAt))}${a.done ? ` · <span class="done">완료 (${esc(a.done.by)})</span>` : ''}</div>
+      <div class="meta"><span class="mono">${esc(tag)}</span> · ${a.author || a.assignee ? `${esc(a.author)}${a.assignee ? `${a.author ? ' ' : ''}→ <b>${esc(a.assignee)}</b>` : ''} · ` : ''}${esc(when(a.createdAt))}${a.done ? ` · <span class="done">완료 (${esc(a.done.by)})</span>` : ''}</div>
     </div>
   </header>
   ${shot ? `<figure class="shot"><div class="frame"><img src="${shot}" alt="${esc(tag)} 를 달 때의 화면">${box ? `<div class="box" style="left:${box.x * 100}%;top:${box.y * 100}%;width:${box.w * 100}%;height:${box.h * 100}%"></div>` : ''}</div><figcaption>${a.kind === 'capture' ? '캡처' : 'Comment 를 달 때의 화면'}${box ? ' — 빨간 박스가 대상' : ''}</figcaption></figure>` : ''}
   ${clips.join('\n')}
   <div class="body">${a.body.trim() ? mdToHtml(a.body) : '<p class="muted">본문 없음</p>'}</div>
   ${imgs.join('\n')}
-  ${a.replies.length ? `<ol class="replies">${a.replies.map((r) => `<li><div class="meta">${esc(r.author)} · ${esc(when(r.at))}</div>${mdToHtml(r.body)}</li>`).join('')}</ol>` : ''}
+  ${a.replies.length ? `<ol class="replies">${a.replies.map((r) => `<li><div class="meta">${r.author ? `${esc(r.author)} · ` : ''}${esc(when(r.at))}</div>${mdToHtml(r.body)}</li>`).join('')}</ol>` : ''}
   ${links.length ? `<div class="links"><div class="label">연결</div><ul>${links.join('')}</ul></div>` : ''}
   ${anchor ? `<details class="anchor"><summary>대상 요소</summary><dl>${anchor.page ? `<dt>페이지</dt><dd class="mono">${esc(anchor.page)}</dd>` : ''}<dt>선택자</dt><dd class="mono">${esc(anchor.fp.selector)}</dd>${anchor.fp.text ? `<dt>글자</dt><dd>${esc(anchor.fp.text)}</dd>` : ''}${anchor.trail?.length ? `<dt>상태</dt><dd>${esc(anchor.trail.join(' › '))}</dd>` : ''}${anchor.html ? `<dt>HTML</dt><dd><pre><code>${esc(anchor.html)}</code></pre></dd>` : ''}</dl></details>` : ''}
 </article>`);

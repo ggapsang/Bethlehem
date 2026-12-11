@@ -434,8 +434,10 @@ async function main() {
   await openScreen(rp, 'SCR-002');
   check('URL 화면은 캡처 · 클립 모음으로 보인다', !!(await until(() => rp.$('.gallery .gal-item .gal-shot img'), 8000)), `${(await rp.$$('.gallery .gal-item')).length}개`);
   await rp.click('.gallery .gal-item .gal-main');
-  check('캡처를 누르면 그 자리에서 크게 펼쳐 본문 · 답글을 본다', !!(await until(() => rp.$('.gal-item.is-sel .gal-detail .detail'), 3000)));
+  check('캡처를 누르면 그 Comment 하나를 펼쳐 본문 · 답글을 본다', !!(await until(() => rp.$('.gal-view .gal-detail .detail'), 3000)));
   await rp.screenshot({ path: resolve(OUT, 'b7-recipient-gallery.png') });
+  await rp.click('.gal-view .gal-back-list');
+  await until(() => rp.$('.gallery .gal-grid'), 3000);
   await rp.click('.gallery button:has-text("마지막 사본 보기")');
   const rf = await screenFrame(rp);
   await rp.waitForTimeout(1500);
