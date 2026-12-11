@@ -57,6 +57,8 @@ export function check(name: string, ok: boolean, detail = ''): void {
   else console.log(line);
 }
 
+/** 기능이 끝날 때 할 일 — 브라우저를 다시 띄우는 기능이 쓰는 서버 등 */
+export const onCleanup = (fn: () => unknown) => void running.getStore()?.cleanup.push(async () => fn());
 export const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export async function until<T>(fn: () => T | Promise<T>, ms = 15000): Promise<T | null> {
   const end = Date.now() + ms;
@@ -212,20 +214,24 @@ export interface ExtCtx {
   ctx: BrowserContext;
   sw: import('playwright-core').Worker;
   id: string;
+  /** 다시 띄울 때 — 같은 확장 폴더 · 같은 사용자 폴더 */
+  dir: string;
+  ud: string;
 }
 /** 확장을 올린 크롬 — 정식 크롬은 --load-extension 을 받지 않아 CDP(Extensions.loadUnpacked)로 올린다.
  *  사이트 권한은 묻는 창을 누를 수 없으니 테스트 사본의 manifest 에 넣어 둔다 (실제 확장은 켜는 사이트만 묻는다) */
-export async function launchExt(): Promise<ExtCtx> {
-  const dir = tempDir('ext');
-  cpSync(EXT, dir, { recursive: true });
+export async function launchExt(again?: { dir: string; ud: string }): Promise<ExtCtx> {
+  const dir = again?.dir ?? tempDir('ext');
+  if (!again) cpSync(EXT, dir, { recursive: true });
   const mf = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
   mf.host_permissions = ['<all_urls>'];
-  // 확장 id 를 미리 알게 key 를 넣는다 — id = 공개키 SHA-256 앞 32자를 a~p 로
-  const der = generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey.export({ type: 'spki', format: 'der' });
-  mf.key = der.toString('base64');
+  // 확장 id 를 미리 알게 key 를 넣는다 — id = 공개키 SHA-256 앞 32자를 a~p 로. 다시 띄울 때는 넣어 둔 key 그대로(같은 id)
+  if (!again) mf.key = generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+  const der = Buffer.from(mf.key, 'base64');
   const want = [...createHash('sha256').update(der).digest('hex').slice(0, 32)].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join('');
   writeFileSync(join(dir, 'manifest.json'), JSON.stringify(mf));
-  const ctx = await chromium.launchPersistentContext(tempDir('extud'), {
+  const ud = again?.ud ?? tempDir('extud');
+  const ctx = await chromium.launchPersistentContext(ud, {
     executablePath: CHROME,
     headless: true,
     viewport: { width: 1600, height: 960 },
@@ -238,11 +244,14 @@ export async function launchExt(): Promise<ExtCtx> {
   });
   running.getStore()?.cleanup.push(() => ctx.close());
   ctx.setDefaultTimeout(8000);
+  // 다시 띄우면 크롬이 기억한 확장이 저절로 올라온다 — 그때는 다시 올리지 않는다(올리면 ↻ 와 같다)
+  const kept = again ? await ctx.waitForEvent('serviceworker', { predicate: (w) => w.url().includes(want), timeout: 5000 }).catch(() => ctx.serviceWorkers().find((w) => w.url().includes(want)) ?? null) : null;
+  if (kept) return { ctx, sw: kept, id: want, dir, ud };
   const s = await ctx.browser()!.newBrowserCDPSession();
   const { id } = (await s.send('Extensions.loadUnpacked' as never, { path: dir } as never)) as { id: string };
   if (id !== want) throw new Error(`확장 id 가 예상과 다르다: ${id} ≠ ${want}`);
   const sw = ctx.serviceWorkers().find((w) => w.url().includes(id)) ?? (await ctx.waitForEvent('serviceworker', (w) => w.url().includes(id)));
-  return { ctx, sw, id };
+  return { ctx, sw, id, dir, ud };
 }
 
 /* ── 작성 프로그램(Electron) ─────────────────────────────────────── */

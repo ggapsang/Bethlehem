@@ -4,7 +4,7 @@ import { createServer, type Server } from 'node:http';
 import { extname, join, normalize, resolve } from 'node:path';
 import { parseManna } from '../../packages/core/src';
 import type { Page } from 'playwright-core';
-import { check, launchExt, openDoc, tempDir, until, wait, type ExtCtx, type Spec } from './lib';
+import { check, launchExt, onCleanup, openDoc, tempDir, until, wait, type ExtCtx, type Spec } from './lib';
 
 /** 사이트 대신 — example/proto(OHT 모니터링: 캔버스 · 실시간 표 · 탭)를 로컬 http 로 띄운다.
  *  사내 사이트(KAIROS · semicon-xms)는 이 PC 에서 띄운 자동화 크롬이 열지 못하거나(ERR_BLOCKED_BY_CLIENT) 내려가 있을 때가 있어, 늘 되는 것으로 */
@@ -738,6 +738,240 @@ export const extSpecs: Spec[] = [
       await wait(1500);
       const list = await errs();
       check('서비스 워커 오류 없음 (chrome://extensions 오류 목록)', list.length === 0, list.join(' | '));
+    },
+  },
+  {
+    // ↻(확장 다시 불러오기) — 사용자가 쓰던 그대로: 켠 사이트 탭 여럿에 옛 content script, 패널 열림, 예전 버전 자료.
+    // chrome://extensions 의 '오류' 목록(developerPrivate)과 탭 · 패널 콘솔(격리된 세계 포함)에 아무것도 남지 않아야 한다
+    name: 'ext-reload',
+    kind: 'ext',
+    files,
+    async run() {
+      const { url: SITE, server } = await serve('example/proto');
+      const e = await launchExt();
+      onCleanup(() => server.close());
+      const ext = await e.ctx.newPage();
+      await ext.goto('chrome://extensions');
+      type DP = {
+        updateProfileConfiguration(c: object): Promise<void>;
+        getExtensionInfo(i: string): Promise<{ runtimeErrors?: { message: string; source?: string; contextUrl?: string }[]; manifestErrors?: { message: string }[] }>;
+        reload(i: string, o: object): Promise<unknown>;
+      };
+      await ext.evaluate(() => (chrome as unknown as { developerPrivate: DP }).developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }));
+      const errs = (): Promise<string[]> =>
+        ext.evaluate(async (i) => {
+          const x = await (chrome as unknown as { developerPrivate: DP }).developerPrivate.getExtensionInfo(i);
+          // 'redundant with the required permissions' — 스모크가 host_permissions 를 <all_urls> 로 바꿔 생기는 것(실제 확장에는 없다)
+          const man = (x.manifestErrors ?? []).map((r) => r.message).filter((m) => !/is redundant with the required permissions/.test(m));
+          return [...(x.runtimeErrors ?? []).map((r) => `${r.message} @ ${r.source ?? r.contextUrl ?? ''}`), ...man];
+        }, e.id);
+      const reload = () => ext.evaluate((i) => (chrome as unknown as { developerPrivate: DP }).developerPrivate.reload(i, { failQuietly: true }).then(() => null, (x: Error) => x.message), e.id);
+      /** 다시 불러온 뒤의 새 워커 */
+      let swk = e.sw;
+      const freshSw = async () => {
+        const old = swk;
+        // 빠르게 두 번 누르면 첫 새 워커도 곧 닫힌다 — 잠깐 기다린 뒤 남아 있는 마지막 것
+        const n = await until(() => e.ctx.serviceWorkers().find((w) => w.url().includes(e.id) && w !== old) ?? null, 10000);
+        await wait(1200);
+        const last = e.ctx.serviceWorkers().filter((w) => w.url().includes(e.id) && w !== old).pop();
+        if (last) swk = last;
+        return !!n && !!last;
+      };
+      const T = <R>(fn: string, ...a: unknown[]) =>
+        swk.evaluate(([f, args]) => (self as unknown as { __terr: Record<string, (...x: unknown[]) => unknown> }).__terr[f as string](...(args as unknown[])), [fn, a] as const) as Promise<R>;
+      const live = () =>
+        swk.evaluate(async () => {
+          let k = 0;
+          for (const t of await chrome.tabs.query({})) if (t.id != null && /^http/.test(t.url ?? '') && (await chrome.tabs.sendMessage(t.id, { t: 'state' }).catch(() => null))) k++;
+          return k;
+        });
+
+      // 예전 버전 자료 — 프로젝트 · 설명서 칸이 붙은 Comment, 옛 저장소 키, 옛 노트
+      const SITE2 = SITE.replace('127.0.0.1', 'localhost');
+      const origins = [new URL(SITE).origin, new URL(SITE2).origin];
+      await swk.evaluate(async (u1) => {
+        await chrome.storage.local.set({ projects: [{ id: 'p1', name: '옛 프로젝트' }], pin: 'p1', user: '홍길동' });
+        const db = await new Promise<IDBDatabase>((ok, no) => {
+          const r = indexedDB.open('terrarium', 3);
+          r.onupgradeneeded = () => {
+            const d = r.result;
+            if (!d.objectStoreNames.contains('comments')) d.createObjectStore('comments', { keyPath: 'id' }).createIndex('page', 'page');
+            if (!d.objectStoreNames.contains('blobs')) d.createObjectStore('blobs', { keyPath: 'sha' });
+            if (!d.objectStoreNames.contains('notes')) d.createObjectStore('notes', { keyPath: 'page' });
+          };
+          r.onsuccess = () => ok(r.result);
+          r.onerror = () => no(r.error);
+        });
+        const at = new Date().toISOString();
+        const tx = db.transaction(['comments', 'notes'], 'readwrite');
+        tx.objectStore('comments').put({ id: 'old-1', version: 1, body: '옛 Comment', author: '홍길동', createdAt: at, updatedAt: at, replies: [], history: [], page: u1, url: u1, project: 'p1', manual: true });
+        tx.objectStore('notes').put({ page: u1, text: '옛 노트', updatedAt: at });
+        await new Promise((ok) => (tx.oncomplete = ok));
+        db.close();
+      }, SITE);
+
+      // 켠 사이트 탭 셋 (두 출처) + 패널
+      const tabs: Page[] = [];
+      const pageErrs: string[] = [];
+      const watch = async (p: Page) => {
+        const c = await e.ctx.newCDPSession(p);
+        c.on('Runtime.exceptionThrown', (x: { exceptionDetails: { text: string; exception?: { description?: string } } }) =>
+          pageErrs.push(`예외 ${p.url().slice(0, 40)}: ${x.exceptionDetails.exception?.description?.split('\n')[0] ?? x.exceptionDetails.text}`));
+        c.on('Runtime.consoleAPICalled', (x: { type: string; args: { value?: unknown; description?: string }[] }) => {
+          if (x.type === 'error') pageErrs.push(`콘솔 ${p.url().slice(0, 40)}: ${x.args.map((a) => a.value ?? a.description).join(' ')}`);
+        });
+        await c.send('Runtime.enable');
+      };
+      for (const u of [SITE, SITE2, SITE + 'index.html']) {
+        const p = await e.ctx.newPage();
+        await watch(p);
+        await p.goto(u, { waitUntil: 'load' });
+        tabs.push(p);
+      }
+      for (const o of origins) await T('enableSite', o);
+      for (const p of tabs) await p.reload({ waitUntil: 'load' });
+      const injected = await until(async () => ((await live()) === 3 ? 3 : null), 10000);
+      check('켠 탭 셋에 content script', injected === 3, String(injected));
+      for (const u of [SITE, SITE2]) await T('save', { url: u, page: u, body: '다시 불러오기 전' });
+      const panel = await e.ctx.newPage();
+      await watch(panel);
+      await panel.goto(`chrome-extension://${e.id}/panel.html`);
+      await wait(1000);
+
+      /** 옛 탭을 건드린다 — 마우스 · 키 · 스크롤 · 크기 · 저장소 바뀜 (옛 content script 의 리스너가 돈다) */
+      const poke = async () => {
+        for (const p of tabs) {
+          if (p.isClosed()) continue;
+          await p.bringToFront().catch(() => {});
+          await p.mouse.move(200, 200).catch(() => {});
+          await p.mouse.move(400, 300).catch(() => {});
+          await p.keyboard.down('Alt').catch(() => {});
+          await p.mouse.click(300, 200).catch(() => {});
+          await p.keyboard.up('Alt').catch(() => {});
+          await p.keyboard.press('Escape').catch(() => {});
+          await p.keyboard.press('a').catch(() => {});
+          await p.mouse.wheel(0, 200).catch(() => {});
+          await p.setViewportSize({ width: 1500, height: 900 }).catch(() => {});
+          await p.setViewportSize({ width: 1600, height: 960 }).catch(() => {});
+        }
+        await swk.evaluate(() => chrome.storage.local.set({ showDone: Date.now() % 2 === 0 })).catch(() => {});
+      };
+      const report = async (name: string) => {
+        await wait(1500);
+        const list = await errs();
+        check(`${name} — 확장 오류 목록 비어 있음`, list.length === 0, list.join(' | '));
+        check(`${name} — 탭 · 패널 콘솔 오류 없음`, pageErrs.length === 0, pageErrs.join(' | '));
+        pageErrs.length = 0;
+      };
+      await report('↻ 전');
+
+      // 1) ↻ 한 번 — 옛 탭은 그대로 두고 건드린다, 그다음 새로고침
+      const r1 = await reload();
+      check('↻ 됨', r1 == null, String(r1));
+      check('새 워커', await freshSw());
+      await wait(800);
+      await poke();
+      await wait(1200);
+      await poke();
+      await report('↻ 직후 옛 탭');
+      for (const p of tabs) await p.reload({ waitUntil: 'load' });
+      await wait(1500);
+      await poke();
+      const back = await until(async () => ((await live()) === 3 ? 3 : null), 8000);
+      check('↻ 뒤 새로고침 — 켠 탭에 다시 들어감', back === 3, String(back));
+      const hosts = await Promise.all(tabs.map((p) => p.evaluate(() => document.querySelectorAll('terrarium-ext').length)));
+      check('겹 하나씩만', hosts.every((n) => n === 1), hosts.join(','));
+      await report('↻ 뒤 새로고침');
+
+      // 2) ↻ 두 번 빠르게
+      await reload();
+      await wait(150);
+      await reload();
+      check('두 번째 새 워커', await freshSw());
+      await wait(800);
+      await poke();
+      await report('↻ 두 번 빠르게');
+
+      // 3) 녹화 중 ↻
+      for (const p of tabs) await p.reload({ waitUntil: 'load' }).catch(() => {});
+      await until(async () => ((await live()) === 3 ? 3 : null), 8000);
+      const tid = await swk.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id ?? -1, SITE);
+      const rec = await T<{ on?: boolean; error?: string }>('toggleRec', tid);
+      check('녹화 시작', !!rec?.on, JSON.stringify(rec));
+      await wait(1200);
+      await reload();
+      check('녹화 중 ↻ — 새 워커', await freshSw());
+      await wait(800);
+      await poke();
+      const st = await swk.evaluate(async () => (await chrome.storage.session.get('rec')).rec ?? null);
+      check('녹화 표시가 남지 않음', !st || !(st as { on?: boolean }).on, JSON.stringify(st));
+      await report('녹화 중 ↻');
+
+      // 크롬이 ↻ · 업데이트 때 persistAcrossSessions 등록을 저 혼자 지우거나 되살리는 경우 — 사용자 오류 목록의
+      // "Nonexistent script ID 'terrarium-sites'". 등록을 밖에서 지워 두고 · 지우기를 한 번 헛돌게 해서 같은 상태를 만든다
+      const race = await swk.evaluate(async (o) => {
+        type S = { unregisterContentScripts(f: object): Promise<void>; getRegisteredContentScripts(f?: object): Promise<{ matches?: string[] }[]> };
+        const s = chrome.scripting as unknown as S;
+        const t = (self as unknown as { __terr: Record<string, (...a: unknown[]) => Promise<unknown>> }).__terr;
+        const out: string[] = [];
+        await s.unregisterContentScripts({ ids: ['terrarium-sites'] }).catch(() => {});
+        await t.enableSite!(o).catch((x: Error) => out.push(`없는 등록: ${x.message}`));
+        const real = s.unregisterContentScripts.bind(s);
+        let n = 0;
+        s.unregisterContentScripts = (f: object) => (n++ ? real(f) : Promise.resolve());
+        await t.enableSite!(o).catch((x: Error) => out.push(`남은 등록: ${x.message}`));
+        s.unregisterContentScripts = real;
+        return { out, reg: (await s.getRegisteredContentScripts()).flatMap((x) => x.matches ?? []).sort() };
+      }, origins[0]);
+      check('등록이 실제와 달라도 — 오류 없이 다시 등록', race.out.length === 0 && race.reg.length === 2, `${race.out.join(' | ')} · ${race.reg.join(',')}`);
+      await report('등록 어긋남');
+
+      // 자료는 그대로
+      const kept = await swk.evaluate(async () => {
+        const db = await new Promise<IDBDatabase>((ok) => {
+          const r = indexedDB.open('terrarium');
+          r.onsuccess = () => ok(r.result);
+        });
+        const n = await new Promise<number>((ok) => {
+          const q = db.transaction('comments').objectStore('comments').count();
+          q.onsuccess = () => ok(q.result);
+        });
+        db.close();
+        const s = await chrome.storage.local.get(['projects', 'user']);
+        return { n, s: !!s.projects && !!s.user };
+      });
+      check('예전 자료가 그대로', kept.n >= 3 && kept.s, JSON.stringify(kept));
+
+      // 크롬을 껐다 다시 켠다 — 같은 사용자 폴더(켠 사이트 · persistAcrossSessions 등록이 남아 있다)
+      await e.ctx.close();
+      const e2 = await launchExt({ dir: e.dir, ud: e.ud });
+      const ext2 = await e2.ctx.newPage();
+      await ext2.goto('chrome://extensions');
+      await ext2.evaluate(() => (chrome as unknown as { developerPrivate: DP }).developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }));
+      const p2 = await e2.ctx.newPage();
+      const c2 = await e2.ctx.newCDPSession(p2);
+      c2.on('Runtime.exceptionThrown', (x: { exceptionDetails: { text: string; exception?: { description?: string } } }) => pageErrs.push(`예외: ${x.exceptionDetails.exception?.description?.split('\n')[0] ?? x.exceptionDetails.text}`));
+      await c2.send('Runtime.enable');
+      await p2.goto(SITE, { waitUntil: 'load' });
+      const again = await until(
+        () =>
+          e2.sw.evaluate(async (u) => {
+            const t = (await chrome.tabs.query({})).find((x) => x.url === u);
+            return t?.id != null && (await chrome.tabs.sendMessage(t.id, { t: 'state' }).catch(() => null)) ? true : null;
+          }, SITE),
+        10000,
+      );
+      const dbg = await e2.sw.evaluate(async () => JSON.stringify({ reg: (await chrome.scripting.getRegisteredContentScripts()).map((x) => x.matches), sites: (await chrome.storage.local.get('sites')).sites, tabs: (await chrome.tabs.query({})).map((t) => t.url) }));
+      check('다시 켠 크롬 — 켠 사이트에 저절로 들어감', !!again, dbg);
+      await p2.mouse.move(300, 300);
+      await p2.keyboard.press('a');
+      await wait(1500);
+      const list2 = await ext2.evaluate(async (i) => {
+        const x = await (chrome as unknown as { developerPrivate: DP }).developerPrivate.getExtensionInfo(i);
+        return (x.runtimeErrors ?? []).map((r) => r.message);
+      }, e2.id);
+      check('다시 켠 크롬 — 확장 오류 목록 비어 있음', list2.length === 0, list2.join(' | '));
+      check('다시 켠 크롬 — 탭 콘솔 오류 없음', pageErrs.length === 0, pageErrs.join(' | '));
     },
   },
 ];

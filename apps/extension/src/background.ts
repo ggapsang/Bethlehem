@@ -30,12 +30,29 @@ async function syncNow(): Promise<void> {
   const all = await sites();
   const granted: string[] = [];
   for (const o of all) if (await chrome.permissions.contains({ origins: [`${o}/*`] })) granted.push(`${o}/*`);
-  const had = await chrome.scripting.getRegisteredContentScripts({ ids: [SCRIPT_ID] });
-  if (had.length) await chrome.scripting.unregisterContentScripts({ ids: [SCRIPT_ID] });
-  if (granted.length) {
-    await chrome.scripting.registerContentScripts([{ id: SCRIPT_ID, matches: granted, js: ['content.js'], runAt: 'document_idle', persistAcrossSessions: true }]);
+  // 크롬이 다시 불러오기 · 업데이트 때 persistAcrossSessions 스크립트를 저 혼자 되살리거나 지운다 — 방금 본 목록과
+  // 실제가 다를 수 있다. 그래서 '없음'(Nonexistent)은 이미 지워진 것으로, '있음'(Duplicate)은 지우고 한 번 더 등록한다
+  await unregister();
+  if (!granted.length) return;
+  const def = { id: SCRIPT_ID, matches: granted, js: ['content.js'], runAt: 'document_idle' as const, persistAcrossSessions: true };
+  try {
+    await chrome.scripting.registerContentScripts([def]);
+  } catch (e) {
+    if (!/Duplicate script ID/.test((e as Error).message)) throw e;
+    await unregister();
+    await chrome.scripting.registerContentScripts([def]);
   }
 }
+async function unregister(): Promise<void> {
+  // 먼저 목록을 보지 않는다 — 본 뒤 지우기 사이에 크롬이 지울 수 있다(Nonexistent script ID)
+  try {
+    await chrome.scripting.unregisterContentScripts({ ids: [SCRIPT_ID] });
+  } catch (e) {
+    if (!/Nonexistent script ID/.test((e as Error).message)) throw e;
+  }
+}
+/** 이벤트에서 부르는 등록 — 실패해도 확장 오류 목록에 '잡히지 않은 promise' 로 남기지 않는다 */
+const syncQuiet = () => void syncScripts().catch((e: Error) => console.warn('테라리움: 사이트 스크립트 등록', e.message));
 
 async function inject(tabId: number): Promise<void> {
   await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] }).catch(() => {});
@@ -78,7 +95,7 @@ chrome.action.onClicked.addListener((tab) => {
     await asked;
     await enableSite(origin, tabId);
     broadcast({ t: 'changed' });
-  })();
+  })().catch((e: Error) => console.warn('테라리움: 사이트 켜기', e.message));
 });
 
 initSiteMenu({
@@ -92,23 +109,24 @@ initSiteMenu({
     broadcast({ t: 'changed' });
   },
 });
-chrome.runtime.onInstalled.addListener(() => void syncScripts());
-chrome.runtime.onStartup.addListener(() => void syncScripts());
-chrome.permissions.onAdded.addListener(() => void syncScripts());
-chrome.permissions.onRemoved.addListener(() => void syncScripts());
+chrome.runtime.onInstalled.addListener(syncQuiet);
+chrome.runtime.onStartup.addListener(syncQuiet);
+chrome.permissions.onAdded.addListener(syncQuiet);
+chrome.permissions.onRemoved.addListener(syncQuiet);
 
 /* ── 단축키 ───────────────────────────────────────────────────────── */
-chrome.commands.onCommand.addListener(async (cmd, tab) => {
+chrome.commands.onCommand.addListener((cmd, tab) => void onCommand(cmd, tab).catch((e: Error) => console.warn('테라리움: 단축키', e.message)));
+async function onCommand(cmd: string, tab?: chrome.tabs.Tab): Promise<void> {
   if (!tab?.id) return;
   if (cmd === 'panel') return void chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
-  if (cmd === 'record') return void toggleRec(tab.id);
+  if (cmd === 'record') return void (await toggleRec(tab.id));
   if (cmd === 'picker') {
     const origin = originOf(tab.url ?? '');
     if (!/^https?:/.test(origin)) return;
     if (!(await sites()).includes(origin)) await enableSite(origin, tab.id);
     await toTab(tab.id, { t: 'picker', on: true });
   }
-});
+}
 
 /* ── 저장 ─────────────────────────────────────────────────────────── */
 /** 패널에 알리고, 켜진 탭의 마커를 다시 그린다 */
