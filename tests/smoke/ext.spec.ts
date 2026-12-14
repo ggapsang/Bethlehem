@@ -292,7 +292,9 @@ export const extSpecs: Spec[] = [
 
       // 패널에서 편집
       const card = `.card[data-id="${a.id}"]`;
-      await panel.click(`${card} button:has-text("편집")`);
+      const actsIcons = await panel.$$eval(`${card} .acts > *`, (x) => x.map((b) => `${b.className}:${(b as HTMLElement).getAttribute('aria-label')}:${b.textContent!.trim()}:${!!b.querySelector('svg')}`).join('|'));
+      check('카드 줄 — 편집 · 지우기는 아이콘(글 없음), 그룹은 폴더 단추', /^btn ico edit-ico:편집::true\|btn grp-pick none:그룹 없음:그룹 없음:true\|btn ico del-ico:지우기::true$/.test(actsIcons) && !(await panel.$(`${card} select`)), actsIcons);
+      await panel.click(`${card} .edit-ico`);
       await panel.fill(`${card} textarea`, '패널에서 고친 글');
       await panel.click(`${card} button:has-text("저장")`);
       const a3 = await until(async () => (await sw<Saved[]>(e, 'list', rootPage)).find((c) => c.body === '패널에서 고친 글'), 4000);
@@ -347,7 +349,7 @@ export const extSpecs: Spec[] = [
         await page.keyboard.press('Escape');
 
         // 패널에서 편집 — 첫 이미지를 × 로 뺀다
-        await panel.click(`${wcard} button:has-text("편집")`);
+        await panel.click(`${wcard} .edit-ico`);
         await panel.click(`${wcard} .terr-att-thumb .terr-att-x`);
         await panel.click(`${wcard} button:has-text("저장")`);
         const w3 = await until(async () => (await sw<Saved[]>(e, 'list', rootPage)).find((c) => c.id === whole.id && c.images?.length === 1), 5000);
@@ -386,13 +388,68 @@ export const extSpecs: Spec[] = [
       await panel.evaluate((cid) => chrome.runtime.sendMessage({ t: 'remove', id: cid }), vc.id);
       await until(async () => !(await panel.$(vsel)), 3000);
 
-      // 옮기기 — 카드의 고르기 "상태 표 › 지적"
-      const opts = await panel.$$eval(`${card} select.move option`, (x) => x.map((o) => o.textContent).join('|'));
-      check('옮기기 — 이 링크의 그룹만 · 상위 › 하위', opts === '그룹 없음|상태 표|상태 표 › 지적', opts);
-      await panel.selectOption(`${card} select.move`, g2.id);
+      // 옮기기 — 카드의 그룹 단추(폴더 + 이름)를 누르면 메뉴: 그룹 없음 · 그룹 나무(들여쓰기) · 새 그룹
+      const gp = `${card} .grp-pick`;
+      const menuItems = () => panel.$$eval('.gmenu .gm-i', (x) => x.map((b) => `${b.textContent!.trim()}${b.classList.contains('on') ? '*' : ''}@${parseInt((b as HTMLElement).style.paddingLeft)}`).join('|'));
+      await panel.click(gp);
+      const opened = await until(() => panel.$('.gmenu'), 2000);
+      const items0 = opened ? await menuItems() : '';
+      check('그룹 메뉴 — 열린다 · 그룹 없음(지금) · 상태 표 · 그 안의 지적(들여쓰기) · 새 그룹', items0 === '—그룹 없음*@8|상태 표@8|지적@22|+새 그룹@8' && (await panel.getAttribute(gp, 'aria-expanded')) === 'true', items0);
+      const box = await panel.evaluate((q) => {
+        const m = document.querySelector('.gmenu')!.getBoundingClientRect();
+        const b = document.querySelector(q)!.getBoundingClientRect();
+        return { inView: m.top >= 0 && m.bottom <= innerHeight && m.left >= 0 && m.right <= document.documentElement.clientWidth, below: m.top >= b.bottom, above: m.bottom <= b.top, top: m.top, b: b.bottom, fixed: getComputedStyle(document.querySelector('.gmenu')!).position, parent: document.querySelector('.gmenu')!.parentElement!.tagName };
+      }, gp);
+      check('그룹 메뉴 — 단추 아래(자리가 없으면 위)에 · 화면 안 · body 에 붙은 fixed', box.inView && (box.below || box.above) && box.fixed === 'fixed' && box.parent === 'BODY', JSON.stringify(box));
+      await panel.keyboard.press('Escape');
+      check('그룹 메뉴 — Esc 로 닫힌다', !!(await until(async () => !(await panel.$('.gmenu')), 2000)) && (await panel.getAttribute(gp, 'aria-expanded')) === 'false');
+      await panel.click(gp);
+      await until(() => panel.$('.gmenu'), 2000);
+      await panel.click('#l-title');
+      check('그룹 메뉴 — 밖을 누르면 닫힌다', !!(await until(async () => !(await panel.$('.gmenu')), 2000)));
+      await panel.click(gp);
+      await panel.click('.gmenu .gm-i:has-text("지적")');
       const moved = await until(async () => (await sw<Saved[]>(e, 'list', rootPage)).find((c) => c.id === a.id && c.group === g2.id), 3000);
-      check('옮기기 — 하위 그룹으로', !!moved);
-      check('옮긴 카드가 하위 그룹 안에 보인다', !!(await until(() => panel.$(`.group[data-id="${g2.id}"] ${card}`), 3000)));
+      check('그룹 메뉴 — 하위 그룹으로 옮긴다', !!moved);
+      check('옮긴 카드가 하위 그룹 안에 보인다 · 단추는 마지막 이름 · 제목은 전체 경로', !!(await until(() => panel.$(`.group[data-id="${g2.id}"] ${card}`), 3000)) && (await panel.textContent(`${card} .grp-pick .gp-n`)) === '지적' && (await panel.getAttribute(gp, 'title')) === '그룹: 상태 표 › 지적', `${await panel.textContent(`${card} .grp-pick`)} · ${await panel.getAttribute(gp, 'title')}`);
+      await panel.click(gp);
+      const items1 = (await until(() => panel.$('.gmenu'), 2000)) ? await menuItems() : '';
+      check('그룹 메뉴 — 지금 그룹이 밝게 · ✓', items1 === '—그룹 없음@8|상태 표@8|지적*@22|+새 그룹@8' && !!(await panel.$('.gmenu .gm-i.on .gm-chk')), items1);
+      await panel.click('.gmenu .gm-i.none');
+      const out0 = await until(async () => (await sw<Saved[]>(e, 'list', rootPage)).find((c) => c.id === a.id && !c.group), 3000);
+      check('그룹 메뉴 — 그룹 없음으로 꺼낸다', !!out0 && !!(await until(() => panel.$(`#list > ${card} .grp-pick.none`), 3000)));
+      // + 새 그룹 — 맨 위 이름 칸에 넣으면 그 그룹이 생기고 카드가 그리로
+      await panel.click(gp);
+      await panel.click('.gmenu .gm-new');
+      await until(() => panel.$('.name-in'), 2000);
+      await panel.fill('.name-in', '메뉴로 만든 그룹');
+      await panel.press('.name-in', 'Enter');
+      const gNew = await until(async () => (await sw<{ groups: { id: string; name: string }[] }>(e, 'settings')).groups.find((g) => g.name === '메뉴로 만든 그룹'), 3000);
+      const in3 = gNew && (await until(async () => (await sw<Saved[]>(e, 'list', rootPage)).find((c) => c.id === a.id && c.group === gNew.id), 3000));
+      check('그룹 메뉴 — + 새 그룹: 만들고 그리로 옮긴다', !!in3, JSON.stringify(gNew));
+      if (gNew) {
+        await panel.evaluate((gid) => chrome.runtime.sendMessage({ t: 'removeGroup', id: gid }), gNew.id);
+        await until(async () => !(await panel.$(`.group[data-id="${gNew.id}"]`)), 3000);
+      }
+      // 아래 자리가 없으면 위로 — 패널을 낮게 줄이고 맨 아래 카드의 메뉴를 연다
+      {
+        const vp = panel.viewportSize();
+        await panel.setViewportSize({ width: 360, height: 260 });
+        const last = await panel.evaluate(() => { const b = [...document.querySelectorAll('.grp-pick')].pop() as HTMLElement; b.scrollIntoView({ block: 'end' }); return (b.closest('.card') as HTMLElement).dataset.id; });
+        await panel.click(`.card[data-id="${last}"] .grp-pick`);
+        const up = await until(() => panel.evaluate((q) => {
+          const m = document.querySelector('.gmenu')?.getBoundingClientRect();
+          const b = document.querySelector(q)!.getBoundingClientRect();
+          return m && m.bottom <= b.top + 1 && m.top >= 0 ? { m: m.top, b: b.top } : null;
+        }, `.card[data-id="${last}"] .grp-pick`), 2000);
+        check('그룹 메뉴 — 아래 자리가 없으면 위로 연다', !!up, JSON.stringify(up));
+        await panel.keyboard.press('Escape');
+        if (vp) await panel.setViewportSize(vp);
+      }
+      await panel.click(gp);
+      await panel.click('.gmenu .gm-i:has-text("지적")');
+      await until(async () => (await sw<Saved[]>(e, 'list', rootPage)).find((c) => c.id === a.id && c.group === g2.id), 3000);
+      check('다시 하위 그룹으로', !!(await until(() => panel.$(`.group[data-id="${g2.id}"] ${card}`), 3000)));
 
       // 끌어 놓기 — 카드를 그룹 머리에 놓으면 그 그룹으로, 카드 위에 놓으면 보이는 차례만 바뀐다(번호는 그대로)
       if (whole) {

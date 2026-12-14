@@ -79,7 +79,31 @@ main { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 12px; 
 .meta { color: var(--text-2); font-size: 12px; }
 .body { white-space: pre-wrap; word-break: break-word; }
 .acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.acts select { width: auto; max-width: 100%; flex: 1; }
+/* 카드 줄 — 편집(연필) · 지우기(휴지통)는 아이콘, 그룹은 폴더 + 그룹 이름 단추(누르면 메뉴) */
+.btn.ico.edit-ico, .btn.ico.del-ico { color: var(--text-2); }
+.btn.ico.edit-ico:hover { color: var(--accent); }
+.btn.ico.del-ico:hover { color: var(--danger); }
+.btn.grp-pick { display: inline-flex; align-items: center; gap: 4px; flex: 0 1 auto; max-width: 150px; height: 28px; padding: 0 7px; background: transparent; color: var(--text); font-weight: 500; }
+.grp-pick svg { display: block; flex: none; color: var(--text-2); }
+.grp-pick .gp-n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grp-pick.none .gp-n { color: var(--text-2); }
+.btn.grp-pick:hover, .btn.grp-pick.is-open { border-color: var(--accent); }
+.grp-pick:hover svg, .grp-pick.is-open svg { color: var(--accent); }
+/* 그룹 메뉴 — body 에 붙는 fixed 상자 (패널 스크롤 · .link 의 overflow 에 잘리지 않는다. 아래 자리가 모자라면 위로) */
+.gmenu { position: fixed; z-index: 20; min-width: 180px; max-width: calc(100vw - 8px); overflow-y: auto; padding: 4px; background: var(--card, var(--bg)); border: 1px solid var(--border); border-radius: var(--r); box-shadow: 0 6px 18px rgb(0 0 0 / .16); font: 12.5px/1.4 var(--font); }
+.gm-i { display: flex; align-items: center; gap: 6px; width: 100%; height: 28px; padding: 0 8px; border: 0; border-radius: var(--r-in); background: transparent; color: var(--text); font: inherit; text-align: left; white-space: nowrap; cursor: pointer; }
+.gm-i:hover, .gm-i:focus-visible { background: var(--bg-2); outline: none; }
+.gm-i svg { display: block; flex: none; color: var(--text-2); }
+.gm-i .gm-n { overflow: hidden; text-overflow: ellipsis; }
+.gm-i.on { background: var(--accent-soft); font-weight: 600; }
+.gm-i.on svg { color: var(--accent); }
+.gm-i .gm-chk { margin-left: auto; }
+.gm-i.none { color: var(--text-2); }
+.gm-dash, .gm-plus { width: 14px; flex: none; text-align: center; }
+.gm-dash { color: var(--text-2); }
+.gm-plus { font-weight: 700; }
+.gm-new { color: var(--accent); }
+.gm-sep { height: 1px; margin: 4px 2px; background: var(--border); }
 /* 머리 — 피커 · 녹화는 아이콘 */
 .btn.ico { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 28px; padding: 0; }
 .btn.ico svg { display: block; }
@@ -140,6 +164,9 @@ video { display: block; width: 100%; border-radius: var(--r-in); background: #00
 :root[data-theme='terrarium'] .btn { background: var(--card); border-color: rgba(20, 32, 26, .18); font-weight: 500; }
 :root[data-theme='terrarium'] .btn:hover { background: var(--bg-2); }
 :root[data-theme='terrarium'] .btn.icon { background: transparent; border-color: transparent; }
+:root[data-theme='terrarium'] .btn.grp-pick { background: transparent; }
+:root[data-theme='terrarium'] .btn.grp-pick:hover, :root[data-theme='terrarium'] .btn.grp-pick.is-open { border-color: var(--accent); }
+:root[data-theme='terrarium'] .gmenu { box-shadow: 0 6px 18px rgba(31, 42, 28, .14); }
 :root[data-theme='terrarium'] .btn.primary { background: var(--accent); border-color: var(--accent); color: #F4F8F0; }
 :root[data-theme='terrarium'] .btn.primary:hover { background: var(--accent-hover); }
 :root[data-theme='terrarium'] .btn.rec.is-on { background: var(--danger); color: #F4F8F0; }

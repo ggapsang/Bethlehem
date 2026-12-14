@@ -3,7 +3,7 @@
  *   - 켜지 않은 사이트 — 머리 아래 "켤까요?" 한 줄. 피커 · 켜기는 누른 클릭 안에서 사이트 권한을 묻고 켠다
  *   - 녹화 — tabCapture 가 되면 그것으로(offscreen), 막히면 같은 클릭에서 화면 공유(display.ts)
  *   - 피커 · 녹화 · 저장(지금 링크 하나 → 테라리움 파일 하나: 버전 · 이름 넣기, 저장 · 다른 이름으로 저장 — files.ts)
- *   - 지금 사이트(origin)의 것이 한 목록으로 보인다 — 어느 링크(경로)에 달았든: 메모 · 그룹(그룹 안에 그룹) · Comment 카드(편집 · 옮기기 · 지우기).
+ *   - 지금 사이트(origin)의 것이 한 목록으로 보인다 — 어느 링크(경로)에 달았든: 메모 · 그룹(그룹 안에 그룹) · Comment 카드(편집 · 그룹 메뉴 · 지우기 — 아이콘).
  *     SPA 처럼 경로가 바뀌어도 사라지지 않는다. 저장은 예전 그대로 Comment 마다 그 링크(page · url) — 읽을 때 사이트로 모은다.
  *     지금 탭과 다른 경로에 단 카드는 그 경로를 작게 보이고, 누르면 그 주소로 간다
  *   - ＋ Comment — 피커 없이 화면 전체에 다는 Comment (화면을 찍지 않는다 — 비어 있는 Comment)
@@ -112,6 +112,8 @@ async function render(): Promise<void> {
     editing = null;
     naming = undefined;
     renaming = null;
+    moveAfter = null;
+    closeGroupMenu();
     $('c-form').hidden = true;
     closeSave();
   }
@@ -125,7 +127,10 @@ async function render(): Promise<void> {
   // 피커는 웹 페이지면 늘 누를 수 있다 — 켜지 않은 사이트는 누르면 그 자리에서 켠다
   $<HTMLButtonElement>('pick').disabled = !web;
   await showAsk(web ? originOf(url) : '', my);
-  if (!web) return void $('list').replaceChildren();
+  if (!web) {
+    closeGroupMenu();
+    return void $('list').replaceChildren();
+  }
   folded = await foldedOf(page).catch(() => new Set<string>());
   const order = await orderOf(page).catch(() => [] as string[]);
   const saved = await layoutOf(page).catch(() => ({}) as Record<string, Item[]>);
@@ -166,7 +171,14 @@ async function render(): Promise<void> {
 
   const tree = async (parent: string | undefined): Promise<HTMLElement[]> => {
     const out: HTMLElement[] = [];
-    if (naming !== undefined && (naming ?? undefined) === parent) out.push(nameInput('', (name) => send({ t: 'addGroup', page, name, ...(parent ? { parent } : {}) })));
+    if (naming !== undefined && (naming ?? undefined) === parent) {
+      // 카드의 그룹 메뉴 "+ 새 그룹" 에서 왔으면 — 만든 그룹으로 그 Comment 를 옮긴다
+      const mv = moveAfter;
+      out.push(nameInput('', async (name) => {
+        const g = await send<Group | { error: string }>({ t: 'addGroup', page, name, ...(parent ? { parent } : {}) });
+        if (mv && g && 'id' in g) await send({ t: 'move', id: mv, group: g.id });
+      }));
+    }
     for (const it of layout.get(parent ?? '') ?? []) {
       if (it.k === 'g') {
         const g = byG.get(it.id);
@@ -181,6 +193,7 @@ async function render(): Promise<void> {
   const out = await tree(undefined);
   if (my !== seq) return;
   $('list').replaceChildren(...out);
+  reanchorGroupMenu();
   // 이번에 쓰지 않은 그림 · 영상은 놓는다
   for (const [k, v] of media) {
     if (used.has(k)) continue;
@@ -214,6 +227,7 @@ function nameInput(value: string, done: (name: string) => unknown): HTMLInputEle
     over = true;
     naming = undefined;
     renaming = null;
+    moveAfter = null;
     if (ok && i.value.trim()) await done(i.value.trim());
     await render();
   };
@@ -272,7 +286,7 @@ async function groupBox(g: Group, n: number, inner: HTMLElement[]): Promise<HTML
   return box;
 }
 
-/** Comment 카드 — 편집 · 그룹 옮기기 · 지우기 */
+/** Comment 카드 — 편집(연필) · 그룹 고르기(폴더 + 그룹 이름, 누르면 메뉴) · 지우기(휴지통) */
 async function card(c: ExtComment, n: number, groups: Group[], my: number): Promise<HTMLElement> {
   const cardEl = el('article', 'card');
   cardEl.dataset.id = c.id;
@@ -357,22 +371,165 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
     cardEl.append(v, el('div', 'meta', `${(clip.ms / 1000).toFixed(1)}초 · ${clip.w}×${clip.h}`));
   }
   const acts = el('div', 'acts');
-  const edit = el('button', 'btn small', '편집');
-  const move = el('select', 'field move');
-  move.title = '그룹';
-  move.append(new Option('그룹 없음', ''), ...groups.map((g) => new Option(groupPath(g.id, groups), g.id)));
-  move.value = c.group && groups.some((g) => g.id === c.group) ? c.group : '';
-  const del = el('button', 'btn small danger', '지우기');
+  const edit = iconButton('btn ico edit-ico', '편집', PENCIL);
+  const cur = c.group && groups.some((g) => g.id === c.group) ? c.group : '';
+  const move = el('button', `btn grp-pick${cur ? '' : ' none'}`);
+  move.type = 'button';
+  move.dataset.card = c.id;
+  move.title = cur ? `그룹: ${groupPath(cur, groups)}` : '그룹 없음';
+  move.setAttribute('aria-label', move.title);
+  move.setAttribute('aria-haspopup', 'menu');
+  move.setAttribute('aria-expanded', 'false');
+  move.innerHTML = FOLDER14 + CARET;
+  move.insertBefore(el('span', 'gp-n', cur ? (groups.find((g) => g.id === cur)?.name ?? '') : '그룹 없음'), move.lastChild);
+  const del = iconButton('btn ico del-ico', '지우기', TRASH);
   acts.append(edit, move, del);
   cardEl.append(acts);
   edit.onclick = () => ((editing = c.id), void render());
-  move.onchange = () => void send({ t: 'move', id: c.id, group: move.value || null });
+  move.onclick = (e) => {
+    e.stopPropagation();
+    if (menu?.card === c.id) return closeGroupMenu();
+    openGroupMenu(move, c.id, cur);
+  };
   del.onclick = async () => {
     if (!confirm(`#${n} ${c.title ?? ''} 지우기`)) return;
     await send({ t: 'remove', id: c.id });
   };
   return cardEl;
 }
+
+/* ── 카드의 아이콘 단추 · 그룹 고르기 메뉴 ─────────────────────────── */
+const svg = (size: number, body: string) => `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+const PENCIL = svg(16, '<path d="M10.5 2.5l3 3L6 13H3v-3z"/><path d="M9 4l3 3"/>');
+const TRASH = svg(16, '<path d="M2.5 4h11"/><path d="M6 4V2.5h4V4"/><path d="M4 4l.7 9.5h6.6L12 4"/><path d="M6.7 6.5v4.5M9.3 6.5v4.5"/>');
+const FOLDER = '<path d="M1.75 4.25v8.5h12.5v-7H8L6.5 4.25z"/>';
+const FOLDER14 = svg(14, FOLDER);
+const CARET = '<svg class="gp-c" width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4 5 6.5 7.5 4"/></svg>';
+const TICK = '<svg class="gm-chk" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.2 5 8.5 9.5 3.5"/></svg>';
+function iconButton(cls: string, label: string, icon: string): HTMLButtonElement {
+  const b = el('button', cls);
+  b.type = 'button';
+  b.title = label;
+  b.setAttribute('aria-label', label);
+  b.innerHTML = icon;
+  return b;
+}
+
+/** 열린 그룹 메뉴 — body 에 붙인 fixed 상자(패널 · .link 의 overflow 에 잘리지 않게). 다시 그려도 같은 카드의 단추에 다시 붙는다 */
+let menu: { card: string; cur: string; node: HTMLElement; anchor: HTMLElement } | null = null;
+/** 메뉴의 "+ 새 그룹" — 이름을 넣어 만든 그룹으로 옮길 Comment */
+let moveAfter: string | null = null;
+function closeGroupMenu(focus = false): void {
+  if (!menu) return;
+  const { node, anchor } = menu;
+  menu = null;
+  node.remove();
+  anchor.classList.remove('is-open');
+  anchor.setAttribute('aria-expanded', 'false');
+  if (focus && anchor.isConnected) anchor.focus();
+}
+function placeGroupMenu(): void {
+  if (!menu) return;
+  const { node, anchor } = menu;
+  const r = anchor.getBoundingClientRect();
+  const vw = document.documentElement.clientWidth;
+  const vh = innerHeight - 8; // 테라리움 테마의 아래 흙 띠(8px)
+  node.style.maxHeight = '';
+  const w = node.offsetWidth;
+  const h = node.offsetHeight;
+  const below = vh - r.bottom - 4;
+  const above = r.top - 4;
+  const up = h > below && above > below;
+  const room = Math.max(80, (up ? above : below) - 4);
+  if (h > room) node.style.maxHeight = `${room}px`;
+  node.style.left = `${Math.max(4, Math.min(r.left, vw - w - 4))}px`;
+  node.style.top = `${up ? r.top - 4 - Math.min(h, room) : r.bottom + 4}px`;
+  node.classList.toggle('is-up', up);
+}
+function openGroupMenu(anchor: HTMLElement, card: string, cur: string): void {
+  closeGroupMenu();
+  const groups = groupsInOrder();
+  const known = new Set(groups.map((g) => g.id));
+  const depth = (g: Group): number => {
+    let d = 0;
+    const seen = new Set<string>();
+    for (let p = g.parent; p && known.has(p) && !seen.has(p); p = groups.find((x) => x.id === p)?.parent) seen.add(p), d++;
+    return d;
+  };
+  const node = el('div', 'gmenu');
+  node.setAttribute('role', 'menu');
+  node.setAttribute('aria-label', '그룹');
+  const item = (cls: string, html: string, pad: number, act: () => unknown, on = false) => {
+    const b = el('button', `gm-i${cls}${on ? ' on' : ''}`);
+    b.type = 'button';
+    b.setAttribute('role', 'menuitemradio');
+    b.setAttribute('aria-checked', String(on));
+    b.style.paddingLeft = `${8 + pad * 14}px`;
+    b.innerHTML = html + (on ? TICK : '');
+    b.onclick = (e) => {
+      e.stopPropagation();
+      closeGroupMenu(true);
+      void act();
+    };
+    node.append(b);
+    return b;
+  };
+  const to = (group: string) => () => (group === cur ? undefined : send({ t: 'move', id: card, group: group || null }));
+  item(' none', '<span class="gm-dash">—</span><span class="gm-n">그룹 없음</span>', 0, to(''), !cur);
+  for (const g of groups) {
+    const b = item('', `${svg(14, FOLDER)}<span class="gm-n"></span>`, depth(g), to(g.id), g.id === cur);
+    b.querySelector('.gm-n')!.textContent = g.name;
+    b.title = groupPath(g.id, groups);
+  }
+  node.append(el('div', 'gm-sep'));
+  const add = item(' gm-new', '<span class="gm-plus">+</span><span class="gm-n">새 그룹</span>', 0, () => {
+    moveAfter = card;
+    naming = null;
+    return render();
+  });
+  add.setAttribute('role', 'menuitem');
+  add.removeAttribute('aria-checked');
+  node.onkeydown = (e) => {
+    const items = [...node.querySelectorAll<HTMLElement>('.gm-i')];
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus();
+    }
+    if (e.key === 'Tab') closeGroupMenu();
+  };
+  document.body.append(node);
+  menu = { card, cur, node, anchor };
+  anchor.classList.add('is-open');
+  anchor.setAttribute('aria-expanded', 'true');
+  placeGroupMenu();
+  (node.querySelector<HTMLElement>('.gm-i.on') ?? node.querySelector<HTMLElement>('.gm-i'))?.focus({ preventScroll: true });
+}
+/** 다시 그린 뒤 — 같은 카드의 단추가 있으면 메뉴를 그 단추에 다시 열고, 없으면 닫는다 */
+function reanchorGroupMenu(): void {
+  if (!menu) return;
+  const b = document.querySelector<HTMLElement>(`.grp-pick[data-card="${CSS.escape(menu.card)}"]`);
+  if (!b) return closeGroupMenu();
+  const focusIn = menu.node.contains(document.activeElement);
+  const card = menu.card;
+  const cur = b.classList.contains('none') ? '' : (homeOf.get(card) ?? '');
+  openGroupMenu(b, card, cur);
+  if (!focusIn) (document.activeElement as HTMLElement | null)?.blur();
+}
+addEventListener('pointerdown', (e) => {
+  if (menu && !(e.target as Element).closest?.('.gmenu, .grp-pick')) closeGroupMenu();
+}, true);
+addEventListener('keydown', (e) => {
+  if (!menu || e.key !== 'Escape') return;
+  e.preventDefault();
+  e.stopPropagation();
+  closeGroupMenu(true);
+}, true);
+addEventListener('scroll', (e) => {
+  if (menu && !menu.node.contains(e.target as Node)) placeGroupMenu();
+}, true);
+addEventListener('resize', () => placeGroupMenu());
+addEventListener('blur', () => closeGroupMenu());
 
 /* ── 끌어 놓기 — 카드 · 그룹을 담는 곳(맨 위 · 그룹) 안 아무 자리에. 번호는 그대로 ─────── */
 const MARKS = ['drop-before', 'drop-after', 'drop-in'];
