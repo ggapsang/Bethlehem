@@ -43,6 +43,10 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .editor.inline { margin: 8px 12px 0; padding: 8px; border: 1px solid var(--accent); border-radius: var(--r); }
 .card-path { display: block; color: var(--text-2); font-size: 11px; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 .card-path:hover { color: var(--accent); text-decoration: underline; }
+/* 켜지 않은 사이트 — 머리 바로 아래 한 줄 */
+.ask { display: flex; align-items: center; gap: 6px; margin: 10px 12px 0; padding: 6px 6px 6px 10px; border: 1px solid var(--accent); border-radius: var(--r); background: var(--accent-soft); }
+.ask-text { flex: 1; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ask .btn { flex: none; }
 .note-msg { padding: 6px 12px 0; color: var(--text-2); font-size: 12px; word-break: break-all; white-space: pre-line; }
 .note-msg:empty { display: none; }
 .note-msg.is-err { color: var(--danger); }
@@ -142,6 +146,7 @@ video { display: block; width: 100%; border-radius: var(--r-in); background: #00
 :root[data-theme='terrarium'] .field { background: var(--field); border-color: rgba(20, 32, 26, .16); }
 :root[data-theme='terrarium'] .link, :root[data-theme='terrarium'] .group { background: var(--card); border-color: var(--border); }
 :root[data-theme='terrarium'] .link { border-width: 1px; }
+:root[data-theme='terrarium'] .ask { background: var(--card); border-color: var(--accent); }
 :root[data-theme='terrarium'] .card { background: var(--card); }
 :root[data-theme='terrarium'] .no { background: var(--accent); color: #F4F8F0; }
 :root[data-theme='terrarium'] .editor.inline { background: var(--card); }

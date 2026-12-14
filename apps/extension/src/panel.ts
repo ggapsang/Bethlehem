@@ -1,5 +1,7 @@
 /// <reference types="chrome" />
 /* 테라리움 확장 — 사이드 패널
+ *   - 켜지 않은 사이트 — 머리 아래 "켤까요?" 한 줄. 피커 · 켜기는 누른 클릭 안에서 사이트 권한을 묻고 켠다
+ *   - 녹화 — tabCapture 가 되면 그것으로(offscreen), 막히면 같은 클릭에서 화면 공유(display.ts)
  *   - 피커 · 녹화 · 저장(지금 링크 하나 → 테라리움 파일 하나: 버전 · 이름 넣기, 저장 · 다른 이름으로 저장 — files.ts)
  *   - 지금 사이트(origin)의 것이 한 목록으로 보인다 — 어느 링크(경로)에 달았든: 메모 · 그룹(그룹 안에 그룹) · Comment 카드(편집 · 옮기기 · 지우기).
  *     SPA 처럼 경로가 바뀌어도 사라지지 않는다. 저장은 예전 그대로 Comment 마다 그 링크(page · url) — 읽을 때 사이트로 모은다.
@@ -8,13 +10,14 @@
  *   - 메모 · 카드는 접을 수 있다 (링크마다 기억 — fold.ts)
  *   - 카드 · 그룹을 끌어 옮긴다 — 담는 곳(맨 위 · 그룹)마다 카드와 그룹이 섞인 한 줄 차례 (번호는 그대로 — order.ts) */
 import { imageField, imagesView } from './attach';
+import { cancelled, displayRecording, startDisplay, stopDisplay } from './display';
 import { commentsOfSite, getBlob } from './db';
 import { exportLink, fileNameFor, lastVersion, recordVersion, versionOr } from './export';
 import { forgetHandle, getHandle, pickFile, picker, setHandle, writable, writeFile, type FileHandle } from './files';
 import { foldedOf, setFolded } from './fold';
 import { foldMemos, memosOf, mountMemos } from './memos';
 import { arrange, layoutOf, orderOf, sameItem, setLayout, sortBy, type Item } from './order';
-import { CHECK_OFF, CHECK_ON, groupPath, originOf, pageKey, sameSite, subtree, setShowDone, settings, showDoneOf, shortUrl, type ExtComment, type Group, type RecState, type Settings, type ToContent, type ToWorker } from './shared';
+import { CHECK_OFF, CHECK_ON, groupPath, originOf, pageKey, sameSite, subtree, setShowDone, settings, showDoneOf, shortUrl, type ExtComment, type Group, type RecDisplay, type RecState, type Settings, type ToContent, type ToWorker } from './shared';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const send = <T = unknown>(m: ToWorker): Promise<T> => chrome.runtime.sendMessage(m);
@@ -119,7 +122,9 @@ async function render(): Promise<void> {
   $('link').hidden = !web;
   $<HTMLButtonElement>('save').disabled = !web;
   if (!web) closeSave();
+  // 피커는 웹 페이지면 늘 누를 수 있다 — 켜지 않은 사이트는 누르면 그 자리에서 켠다
   $<HTMLButtonElement>('pick').disabled = !web;
+  await showAsk(web ? originOf(url) : '', my);
   if (!web) return void $('list').replaceChildren();
   folded = await foldedOf(page).catch(() => new Set<string>());
   const order = await orderOf(page).catch(() => [] as string[]);
@@ -558,16 +563,74 @@ function showRec(r: { on: boolean }): void {
   b.title = r.on ? '녹화 멈추기 (Alt+Shift+R)' : '녹화 (Alt+Shift+R)';
 }
 showRec({ on: false });
+const recDone = (r: RecState | { error: string }) => ('error' in r ? say(`녹화하지 못했습니다 — ${r.error}`, true) : showRec(r));
+/* ● — 이 탭을 tabCapture 로 녹화할 수 있으면(아이콘 · 단축키 · 메뉴로 부른 탭) 그것으로, 아니면 같은 클릭에서 화면 공유.
+ * 고르기 창을 닫으면 조용히 */
 $('rec').onclick = async () => {
   say('');
-  const r = await send<RecState | { error: string }>({ t: 'rec', tabId: tab?.id });
-  if ('error' in r) say(`녹화하지 못했습니다 — ${r.error}`, true);
-  else showRec(r);
+  if (displayRecording()) return recDone(await stopDisplay());
+  const r = await send<RecState | RecDisplay | { error: string }>({ t: 'rec', tabId: tab?.id, display: true });
+  if (!('display' in r)) return recDone(r);
+  try {
+    recDone(await startDisplay(r, tab, recDone));
+  } catch (e) {
+    if (!cancelled(e)) say(`녹화하지 못했습니다 — ${(e as Error).message}`, true);
+  }
 };
+
+/** 이 사이트에서 켠다 — 권한 묻기는 사용자 동작 안에서만 되므로 누른 클릭에서 await 앞에 부른다. 이미 있으면 묻지 않는다 */
+function enableHere(): { origin: string; tabId: number; done: Promise<boolean> } | null {
+  const origin = originOf(tab?.url ?? '');
+  if (!isWeb(origin) || tab?.id == null) return null;
+  const tabId = tab.id;
+  const asked = chrome.permissions.request({ origins: [`${origin}/*`] }).catch(() => false);
+  const done = (async () => {
+    if (!(await asked)) return false;
+    await send({ t: 'enable', origin, tabId });
+    return true;
+  })();
+  return { origin, tabId, done };
+}
+const pickerOn = () => toTab({ t: 'picker', on: true }).then(() => true, () => false);
 $('pick').onclick = async () => {
   say('');
-  const ok = await toTab({ t: 'picker', on: true }).then(() => true, () => false);
-  if (!ok) say('이 사이트에서 테라리움이 꺼져 있습니다', true);
+  const on = s.sites.includes(originOf(tab?.url ?? ''));
+  const req = enableHere();
+  if (!req) return;
+  if (on && (await pickerOn())) return;
+  if (!(await req.done)) return say('사이트 권한이 없습니다', true);
+  for (let i = 0; i < 10; i++) {
+    if (await pickerOn()) return;
+    await new Promise((ok) => setTimeout(ok, 150));
+  }
+  say('피커를 켜지 못했습니다', true);
+};
+
+/* ── 켜지 않은 사이트 — "켤까요?" ─────────────────────────────────── */
+/** × 로 닫은 사이트 — 이번 브라우저 세션 동안 */
+const askOff = async (): Promise<string[]> => ((await chrome.storage.session.get('askOff')).askOff as string[] | undefined) ?? [];
+let askFor = '';
+async function showAsk(origin: string, my: number): Promise<void> {
+  let show = false;
+  if (isWeb(origin)) {
+    const on = s.sites.includes(origin) && (await chrome.permissions.contains({ origins: [`${origin}/*`] }).catch(() => false));
+    show = !on && !(await askOff()).includes(origin);
+  }
+  if (my !== seq) return;
+  askFor = show ? origin : '';
+  $('ask').hidden = !show;
+  $('ask-text').textContent = show ? `${origin} 에서 켤까요?` : '';
+}
+$('ask-on').onclick = async () => {
+  say('');
+  const req = enableHere();
+  if (!req || !(await req.done)) return;
+  await render();
+};
+$('ask-x').onclick = async () => {
+  const o = askFor;
+  $('ask').hidden = true;
+  if (o) await chrome.storage.session.set({ askOff: [...new Set([...(await askOff()), o])] });
 };
 // 피커를 패널에서 켰으면 키보드는 아직 패널에 있다 — 여기서 친 Esc 도 페이지의 피커 · 창을 내린다
 addEventListener('keydown', (e) => {
@@ -776,6 +839,10 @@ chrome.runtime.onMessage.addListener((m: { t: string; rec?: RecState }) => {
   if (m.t === 'rec' && m.rec) showRec(m.rec);
 });
 chrome.tabs.onActivated.addListener(() => void render());
+// 켠 사이트가 바뀌면(아이콘 · 메뉴 · 단축키 · 다른 창의 패널) 켤까요 줄도 따른다
+chrome.storage.onChanged.addListener((ch, area) => {
+  if (area === 'local' && ch.sites) void render();
+});
 chrome.tabs.onUpdated.addListener((_id, info, t) => {
   if (t.active && (info.url || info.status === 'complete' || info.title)) void render();
 });

@@ -220,7 +220,9 @@ export interface ExtCtx {
 }
 /** 확장을 올린 크롬 — 정식 크롬은 --load-extension 을 받지 않아 CDP(Extensions.loadUnpacked)로 올린다.
  *  사이트 권한은 묻는 창을 누를 수 없으니 테스트 사본의 manifest 에 넣어 둔다 (실제 확장은 켜는 사이트만 묻는다) */
-export async function launchExt(again?: { dir: string; ud: string }): Promise<ExtCtx> {
+/*  opts.allowlist: false — 크롬의 테스트용 녹화 허용 목록을 빼고 띄운다(부르지 않은 탭은 tabCapture 가 막힌다 — 실제와 같다).
+ *  opts.args — 더 넣을 크롬 인자 (예: --auto-select-tab-capture-source-by-title — 화면 공유 고르기 창을 띄우지 않고 그 탭을 고른다) */
+export async function launchExt(again?: { dir: string; ud: string }, opts: { allowlist?: boolean; args?: string[] } = {}): Promise<ExtCtx> {
   const dir = again?.dir ?? tempDir('ext');
   if (!again) cpSync(EXT, dir, { recursive: true });
   const mf = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
@@ -238,7 +240,8 @@ export async function launchExt(again?: { dir: string; ud: string }): Promise<Ex
     args: [
       '--enable-unsafe-extension-debugging',
       // 탭 녹화는 사용자가 단축키 · 아이콘으로 부른 탭만 된다 — 테스트는 누를 수 없으니 크롬의 테스트용 허용 목록으로
-      `--allowlisted-extension-id=${want}`,
+      ...(opts.allowlist === false ? [] : [`--allowlisted-extension-id=${want}`]),
+      ...(opts.args ?? []),
     ],
     ignoreDefaultArgs: ['--disable-extensions'],
   });

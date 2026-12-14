@@ -1,12 +1,13 @@
 /// <reference types="chrome" />
 /* 테라리움 확장 — service worker
- * 사이트 켜기/끄기 · 화면 찍기(captureVisibleTab) · 저장(IndexedDB) · 단축키 · 배지 · 녹화(tabCapture → offscreen) */
+ * 사이트 켜기/끄기 · 화면 찍기(captureVisibleTab) · 저장(IndexedDB) · 단축키 · 배지 · 녹화(tabCapture → offscreen, 막히면 패널의 화면 공유) */
 import type { Clip } from '@core';
 import { MAX_W } from '@manna/stage/record';
 import { handleStoreImage, sameImages } from './attach';
 import { initSiteMenu } from './menu';
+import { takeChunks } from './recdb';
 import { allComments, commentsOf, commentsOfSite, deleteComment, getBlob, getComment, getNote, putBlob, putComment } from './db';
-import { originOf, pageKey, sameSite, settings, sha256, subtree, type Draft, type ExtComment, type Group, type RecState, type ToContent, type ToOffscreen, type ToWorker } from './shared';
+import { originOf, pageKey, sameSite, settings, sha256, subtree, type Draft, type ExtComment, type Group, type RecDisplay, type RecState, type ToContent, type ToOffscreen, type ToWorker } from './shared';
 
 const SCRIPT_ID = 'terrarium-sites';
 
@@ -108,6 +109,9 @@ initSiteMenu({
     await disableSite(origin, tabId);
     broadcast({ t: 'changed' });
   },
+  // 메뉴로 부른 탭 — 크롬이 그 탭의 녹화(tabCapture)를 허락한다
+  rec: async (tabId) => void (await toggleRec(tabId)),
+  recording: async () => (await recState()).on,
 });
 chrome.runtime.onInstalled.addListener(syncQuiet);
 chrome.runtime.onStartup.addListener(syncQuiet);
@@ -267,53 +271,104 @@ async function ensureOffscreen(): Promise<void> {
 
 const toOffscreen = <T>(m: ToOffscreen): Promise<T> => chrome.runtime.sendMessage(m);
 
-export async function toggleRec(tabId: number): Promise<RecState | { error: string }> {
+/** 녹화 크기 — 탭 크기(기기 픽셀) 그대로, 최대 폭 2560 에서 비율을 지켜 줄인다. 모르면 탭 크기 */
+async function recSize(tabId: number): Promise<{ w: number; h: number }> {
+  const st = (await toTab(tabId, { t: 'state' })) as { vw?: number; vh?: number; dpr?: number } | null;
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  const dpr = st?.dpr ?? 1;
+  let w = Math.round((st?.vw ?? tab?.width ?? 1280) * dpr);
+  let h = Math.round((st?.vh ?? tab?.height ?? 720) * dpr);
+  if (w > MAX_W) [w, h] = [MAX_W, Math.round((h * MAX_W) / w)];
+  return { w: w - (w % 2), h: h - (h % 2) };
+}
+
+async function recOn(next: RecState): Promise<RecState> {
+  await setRec(next);
+  if (next.tabId != null) {
+    await chrome.action.setBadgeBackgroundColor({ color: '#dc2626' });
+    await chrome.action.setBadgeText({ tabId: next.tabId, text: 'REC' }).catch(() => {});
+    await toTab(next.tabId, { t: 'trace', on: true });
+  }
+  return next;
+}
+
+/** 녹화 켜기 / 멈추기.
+ *  크롬은 확장을 부른 탭(아이콘 · 단축키 · 오른쪽 클릭 메뉴)만 tabCapture 를 허락한다 — 그러면 offscreen 이 녹화해 패널을 닫아도 계속된다.
+ *  display(패널에서 누름)이면 막혔을 때 패널에 화면 공유로 하라고 돌려준다 — 같은 클릭 안에서 크롬의 탭 고르기 창이 뜬다 */
+export async function toggleRec(tabId: number, display = false): Promise<RecState | RecDisplay | { error: string }> {
   const r = await recState();
   if (r.on) return stopRec();
+  const size = await recSize(tabId);
+  let streamId: string;
   try {
-    const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId });
-    // 탭 크기(기기 픽셀) 그대로 — 최대 폭 2560 에서 비율을 지켜 줄인다. 모르면 탭 크기
-    const st = (await toTab(tabId, { t: 'state' })) as { vw?: number; vh?: number; dpr?: number } | null;
-    const tab = await chrome.tabs.get(tabId);
-    const dpr = st?.dpr ?? 1;
-    let w = Math.round((st?.vw ?? tab.width ?? 1280) * dpr);
-    let h = Math.round((st?.vh ?? tab.height ?? 720) * dpr);
-    if (w > MAX_W) [w, h] = [MAX_W, Math.round((h * MAX_W) / w)];
-    w -= w % 2;
-    h -= h % 2;
-    await ensureOffscreen();
-    const res = await toOffscreen<{ ok?: true; error?: string }>({ to: 'offscreen', t: 'start', streamId, w, h });
-    if (res?.error) throw new Error(res.error);
-    const next = { on: true, tabId, since: Date.now() };
-    await setRec(next);
-    await chrome.action.setBadgeBackgroundColor({ color: '#dc2626' });
-    await chrome.action.setBadgeText({ tabId, text: 'REC' });
-    await toTab(tabId, { t: 'trace', on: true });
-    return next;
+    streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId });
   } catch (e) {
-    const msg = (e as Error).message;
-    // 크롬은 사용자가 부른 탭(단축키 · 아이콘 · 오른쪽 클릭 메뉴)만 탭 녹화를 허락한다
-    if (/invoked|activeTab/.test(msg)) return { error: '크롬은 단축키로 부른 탭만 녹화를 허락합니다 — 그 탭에서 Alt+Shift+R 로 시작합니다' };
-    return { error: msg };
+    if (display) return { display: true, ...size };
+    return { error: (e as Error).message };
+  }
+  try {
+    await ensureOffscreen();
+    const res = await toOffscreen<{ ok?: true; error?: string }>({ to: 'offscreen', t: 'start', streamId, ...size });
+    if (res?.error) throw new Error(res.error);
+    return await recOn({ on: true, tabId, since: Date.now(), mode: 'tab' });
+  } catch (e) {
+    return { error: (e as Error).message };
   }
 }
 
 async function stopRec(): Promise<RecState | { error: string }> {
   const r = await recState();
+  if (r.mode === 'display') {
+    // 녹화하는 패널이 멈추고 조각을 다 넣은 뒤 recFinish 로 저장한다. 패널이 없으면(닫힘) 남은 조각으로
+    const res = (await chrome.runtime.sendMessage({ to: 'panel', t: 'recStop' }).catch(() => null)) as RecState | { error: string } | null;
+    return res ?? finishDisplay();
+  }
+  await recOff(r);
+  const res = await toOffscreen<{ clip?: Omit<Clip, 'id' | 'author' | 'at'>; error?: string }>({ to: 'offscreen', t: 'stop' }).catch((e: Error) => ({ error: e.message, clip: undefined }));
+  if (!res?.clip) return { error: res?.error ?? '녹화된 내용이 없습니다.' };
+  await saveClip(r, res.clip);
+  return { on: false };
+}
+
+async function recOff(r: RecState): Promise<void> {
   await setRec({ on: false });
   if (r.tabId != null) {
     await toTab(r.tabId, { t: 'trace', on: false });
     await clearBadge(r.tabId);
   }
-  const res = await toOffscreen<{ clip?: Omit<Clip, 'id' | 'author' | 'at'>; error?: string }>({ to: 'offscreen', t: 'stop' }).catch((e: Error) => ({ error: e.message, clip: undefined }));
-  if (!res?.clip) return { error: res?.error ?? '녹화된 내용이 없습니다.' };
+}
+
+/** 클립 하나 = 화면 전체 Comment 하나 ("화면 녹화") — 녹화 편집기(구간 → Comment)는 1단계 */
+async function saveClip(r: RecState, meta: Omit<Clip, 'id' | 'author' | 'at'>): Promise<void> {
   const tab = r.tabId != null ? await chrome.tabs.get(r.tabId).catch(() => null) : null;
   const url = tab?.url ?? '';
-  const clip: Clip = { id: crypto.randomUUID(), ...res.clip, author: '', at: new Date().toISOString() };
-  // 화면 전체 Comment 로 — 녹화 편집기(구간 → Comment)는 1단계
+  const clip: Clip = { id: crypto.randomUUID(), ...meta, author: '', at: new Date().toISOString() };
   await save({ url, page: pageKey(url), pageTitle: tab?.title, title: '화면 녹화', body: '', clips: [clip] });
-  return { on: false };
 }
+
+/** 화면 공유 녹화를 끝낸다 — 패널이 넣어 둔 조각을 모아 클립으로. 패널이 끝내든 닫히든 한 번만 */
+let finishing: Promise<RecState | { error: string }> | null = null;
+function finishDisplay(ms?: number): Promise<RecState | { error: string }> {
+  finishing ??= (async () => {
+    const r = await recState();
+    if (!r.on || r.mode !== 'display') return { on: false };
+    await recOff(r);
+    const blob = new Blob(await takeChunks(), { type: 'video/webm' });
+    if (!blob.size) return { error: '녹화된 내용이 없습니다.' };
+    const sha = await sha256(await blob.arrayBuffer());
+    await putBlob({ sha, type: 'video/webm', data: blob });
+    await saveClip(r, { sha, type: 'video/webm', ms: Math.round(ms ?? Date.now() - (r.since ?? Date.now())), w: r.w ?? 0, h: r.h ?? 0 });
+    return { on: false };
+  })().finally(() => (finishing = null));
+  return finishing;
+}
+
+/* 녹화하는 패널과 이어 둔 줄 — 끊기면(패널을 닫음) 거기까지 저장한다 */
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'rec') return;
+  port.onMessage.addListener(() => {}); // 패널이 20초마다 — service worker 가 잠들지 않게
+  port.onDisconnect.addListener(() => void finishDisplay().catch((e: Error) => console.warn('테라리움: 녹화 저장', e.message)));
+});
 
 /* ── 메시지 ───────────────────────────────────────────────────────── */
 async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promise<unknown> {
@@ -415,9 +470,15 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
       return dataUrl(m.sha);
     case 'rec': {
       const tabId = m.tabId ?? sender.tab?.id ?? (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.id;
-      if (tabId == null) return { error: '녹화할 탭이 없습니다.' };
-      return toggleRec(tabId);
+      if (tabId == null) return m.display ? { display: true, w: 1280, h: 720 } : { error: '녹화할 탭이 없습니다.' };
+      return toggleRec(tabId, !!m.display);
     }
+    case 'recStarted': {
+      if ((await recState()).on) return { error: '이미 녹화 중입니다.' };
+      return recOn({ on: true, ...(m.tabId != null ? { tabId: m.tabId } : {}), since: Date.now(), mode: 'display', w: m.w, h: m.h });
+    }
+    case 'recFinish':
+      return finishDisplay(m.ms);
     case 'recState':
       return recState();
   }

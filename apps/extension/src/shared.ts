@@ -117,8 +117,12 @@ export type ToWorker =
   | { t: 'move'; id: string; group: string | null }
   | { t: 'done'; id: string; on: boolean }
   | { t: 'blob'; sha: string }
-  | { t: 'rec'; tabId?: number }
+  /** display — 패널에서 눌렀다: tabCapture 가 막히면 화면 공유(getDisplayMedia)로 하라고 돌려준다 */
+  | { t: 'rec'; tabId?: number; display?: boolean }
   | { t: 'recState' }
+  /** 패널이 화면 공유로 녹화를 시작했다 / 끝냈다 (조각은 recdb 에 있다) */
+  | { t: 'recStarted'; tabId?: number; w: number; h: number }
+  | { t: 'recFinish'; ms?: number }
   | { t: 'enable'; origin: string; tabId?: number }
   | { t: 'disable'; origin: string; tabId?: number }
   | { t: 'addGroup'; page: string; name: string; parent?: string }
@@ -139,6 +143,16 @@ export interface RecState {
   on: boolean;
   tabId?: number;
   since?: number;
+  /** tab — tabCapture → offscreen(패널을 닫아도 계속). display — 패널의 화면 공유(패널을 닫으면 거기까지 저장) */
+  mode?: 'tab' | 'display';
+  w?: number;
+  h?: number;
+}
+/** 패널에 화면 공유로 녹화하라 — 크기는 그 탭(기기 픽셀) */
+export interface RecDisplay {
+  display: true;
+  w: number;
+  h: number;
 }
 
 /** chrome.storage.local 에 두는 것 */

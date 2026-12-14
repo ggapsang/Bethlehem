@@ -527,8 +527,11 @@ const onMsg = (m: ToContent, _s: unknown, reply: (r: unknown) => void) => {
     select(m.id);
     return void reply(true);
   }
-  if (m.t === 'picker') setPicker(m.on ?? !picker);
-  else if (m.t === 'esc') escape();
+  if (m.t === 'picker') {
+    setPicker(m.on ?? !picker);
+    return void reply(true);
+  }
+  if (m.t === 'esc') escape();
   else if (m.t === 'refresh') void load();
   else if (m.t === 'trace') setTrace(m.on);
   else if (m.t === 'off') off();

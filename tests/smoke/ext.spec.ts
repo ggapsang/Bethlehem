@@ -301,7 +301,7 @@ export const extSpecs: Spec[] = [
 
       // Esc 한 번 — 패널에서 켠 피커를 패널에서도, 페이지에서도 한 번에 끈다
       await panel.click('#pick');
-      check('패널 피커 단추 — 피커가 켜진다', !!(await until(async () => (await state(e, id))?.picker, 3000)));
+      check('패널 피커 단추 — 피커가 켜진다', !!(await until(async () => (await state(e, id))?.picker, 3000)), `${await panel.textContent('#msg')} · ${JSON.stringify(await state(e, id))} · ${await panel.evaluate(() => JSON.stringify({ t: document.activeElement?.id, vis: document.visibilityState }))}`);
       await panel.keyboard.press('Escape');
       check('패널에서 Esc 한 번 — 피커가 꺼진다', !!(await until(async () => (await state(e, id))?.picker === false, 3000)));
       await panel.click('#pick');
@@ -1050,6 +1050,159 @@ export const extSpecs: Spec[] = [
       }, 5000);
       check('다른 사이트 — 그 사이트의 것만', !!v3, JSON.stringify(await view()));
       check('아무것도 지우지 않는다(Comment page · url · 메모 · 그룹 그대로)', (await snapshot()) === before, `${before} → ${await snapshot()}`);
+      check('패널 오류 없음', panelErrors.length === 0, panelErrors.join(' | '));
+    },
+  },
+  {
+    // 패널의 ● — 부르지 않은 탭(tabCapture 가 막힘)에서도 같은 클릭으로 화면 공유 녹화 → "화면 녹화" Comment.
+    // 크롬의 테스트용 녹화 허용 목록을 빼고 띄운다. 고르기 창은 크롬 인자로 테스트 사이트 탭을 저절로 고른다(창이 뜨지 않는다)
+    name: 'ext-rec',
+    kind: 'ext',
+    files,
+    async run() {
+      const { url: SITE, server } = await serve('example/proto');
+      // 고를 탭 제목 — 한글 제목은 크롬 인자로 맞추지 못한다. 페이지 제목을 영문 표시로 바꿔 둔다
+      const TITLE = 'TerrRecTarget';
+      const e = await launchExt(undefined, { allowlist: false, args: [`--auto-select-tab-capture-source-by-title=${TITLE}`] });
+      onCleanup(() => server.close());
+      const page = await e.ctx.newPage();
+      await page.goto(SITE, { waitUntil: 'load' });
+      await page.evaluate((t) => (document.title = t), TITLE);
+      await wait(1500);
+      const origin = new URL(SITE).origin;
+      const rootPage = origin + new URL(SITE).pathname;
+      const id = await tabId(e, origin);
+      await sw(e, 'enableSite', origin, id);
+      await until(() => state(e, id), 5000);
+      const rec = () => e.sw.evaluate(async () => ((await chrome.storage.session.get('rec')).rec ?? { on: false }) as { on: boolean; mode?: string; tabId?: number });
+      const clips = async () => (await sw<Saved[]>(e, 'list', rootPage)).filter((c) => c.clips?.length);
+
+      // 부르지 않은 탭 — tabCapture 는 막힌다(실제와 같은지)
+      const direct = await sw<{ on?: boolean; error?: string; display?: boolean }>(e, 'toggleRec', id);
+      check('부르지 않은 탭 — tabCapture 가 막힌다(테스트 조건)', !!direct.error && !direct.on, JSON.stringify(direct));
+
+      const panel = await e.ctx.newPage();
+      const panelErrors: string[] = [];
+      panel.on('pageerror', (x) => panelErrors.push(x.message));
+      await panel.goto(`chrome-extension://${e.id}/panel.html`);
+      await page.bringToFront();
+      await until(() => panel.evaluate(() => !document.getElementById('link')!.hidden), 5000);
+      const msg = () => panel.evaluate(() => document.getElementById('msg')!.textContent ?? '');
+
+      await panel.click('#rec');
+      const on = await until(async () => ((await rec()).on ? rec() : null), 8000);
+      check('패널 ● — 화면 공유로 녹화가 시작된다', on?.mode === 'display' && on.tabId === id, `${JSON.stringify(on)} · ${await msg()}`);
+      check('패널 ● — 녹화 중 단추', !!(await until(() => panel.evaluate(() => document.getElementById('rec')!.classList.contains('is-on')), 3000)));
+      check('화면 공유 녹화 — 그 탭에 조작 표시가 켜진다', !!(await until(async () => (await state(e, id))?.rec, 3000)));
+      for (let i = 0; i < 6; i++) {
+        await page.mouse.move(300 + i * 60, 300 + i * 20, { steps: 4 });
+        await wait(350);
+      }
+      await panel.click('#rec');
+      const one = await until(async () => {
+        const l = await clips();
+        return l.length === 1 ? l[0] : null;
+      }, 8000);
+      const clip = one?.clips?.[0];
+      check('패널 ● 멈추기 — "화면 녹화" Comment 에 클립', one?.title === '화면 녹화' && !!clip && clip.ms > 1800 && clip.w > 0 && clip.h > 0, JSON.stringify(one ? { title: one.title, clip } : null));
+      check('멈춘 뒤 — 녹화 꺼짐 · 조작 표시 꺼짐', !(await rec()).on && !!(await until(async () => (await state(e, id))?.rec === false, 3000)));
+      check('오류 줄 없음 · 예전 단축키 안내 없음', (await msg()) === '' && !(await panel.content()).includes('Alt+Shift+R 로 시작'), await msg());
+      const played = await until(() => panel.evaluate(() => {
+        const v = document.querySelector('video');
+        return !!v && v.readyState >= 1 && v.videoWidth > 0;
+      }).catch(() => false), 8000);
+      check('화면 공유 클립 — 패널에서 재생된다', !!played);
+
+      // 단축키(Alt+Shift+R)로 멈추기 — service worker 가 녹화하는 패널에 멈추라고 한다
+      await panel.click('#rec');
+      await until(async () => (await rec()).on, 8000);
+      await wait(1500);
+      const byKey = await sw<{ on?: boolean; error?: string }>(e, 'toggleRec', id);
+      const two = await until(async () => ((await clips()).length === 2 ? clips() : null), 8000);
+      check('단축키로 멈추기 — 패널의 화면 공유 녹화가 저장된다', byKey.on === false && !!two && !(await rec()).on, JSON.stringify(byKey));
+      check('단축키로 멈춘 뒤 — 패널 단추도 꺼진다', !!(await until(() => panel.evaluate(() => !document.getElementById('rec')!.classList.contains('is-on')), 3000)));
+
+      // 녹화 중 패널을 닫는다 — 거기까지 저장된다
+      await panel.click('#rec');
+      await until(async () => (await rec()).on, 8000);
+      await wait(2000);
+      await panel.close();
+      const three = await until(async () => ((await clips()).length === 3 ? clips() : null), 10000);
+      check('녹화 중 패널을 닫아도 — 거기까지 Comment 로 저장', !!three && (three[2].clips?.[0]?.ms ?? 0) > 1000 && !(await rec()).on, JSON.stringify(three?.[2]?.clips?.[0] ?? (await rec())));
+
+      // 고르기 창을 닫았다 — 조용히 끝난다
+      const p2 = await e.ctx.newPage();
+      await p2.goto(`chrome-extension://${e.id}/panel.html`);
+      await page.bringToFront();
+      await until(() => p2.evaluate(() => !document.getElementById('link')!.hidden), 5000);
+      await p2.evaluate(() => {
+        navigator.mediaDevices.getDisplayMedia = () => Promise.reject(new DOMException('Permission denied by user', 'NotAllowedError'));
+      });
+      await p2.click('#rec');
+      await wait(1200);
+      const m2 = await p2.evaluate(() => document.getElementById('msg')!.textContent ?? '');
+      check('고르기 창을 닫으면 — 조용히(오류 줄 없음 · 녹화 꺼짐)', m2 === '' && !(await rec()).on, m2);
+      check('패널 오류 없음', panelErrors.length === 0, panelErrors.join(' | '));
+    },
+  },
+  {
+    // 켜지 않은 사이트 — 패널 머리 아래 "켤까요?" · 켜기 · × · 피커가 누른 자리에서 켠다 (스모크는 권한을 manifest 로 미리 준다 — 묻는 창이 뜨지 않는다)
+    name: 'ext-ask',
+    kind: 'ext',
+    files,
+    async run() {
+      const { url: SITE, server } = await serve('example/proto');
+      const e = await launchExt();
+      onCleanup(() => server.close());
+      const SITE2 = SITE.replace('127.0.0.1', 'localhost');
+      const origin = new URL(SITE).origin;
+      const origin2 = new URL(SITE2).origin;
+      const page = await e.ctx.newPage();
+      await page.goto(SITE, { waitUntil: 'load' });
+      await wait(1000);
+      const id = await tabId(e, origin);
+      const sites = () => e.sw.evaluate(async () => ((await chrome.storage.local.get('sites')).sites as string[] | undefined) ?? []);
+      const panel = await e.ctx.newPage();
+      const panelErrors: string[] = [];
+      panel.on('pageerror', (x) => panelErrors.push(x.message));
+      await panel.goto(`chrome-extension://${e.id}/panel.html`);
+      await page.bringToFront();
+      const ask = () => panel.evaluate(() => (document.getElementById('ask')!.hidden ? null : document.getElementById('ask-text')!.textContent));
+
+      const a1 = await until(ask, 5000);
+      check('켜지 않은 사이트 — 머리 아래 "켤까요?" 한 줄', a1 === `${origin} 에서 켤까요?`, String(a1));
+      check('켤까요 — 켜기 · × 단추만', await panel.$eval('#ask', (x) => [...x.querySelectorAll('button')].map((b) => b.textContent!.trim()).join(',') === '켜기,×' && x.children.length === 3));
+      check('켜지 않은 사이트 — 피커 · ● · ＋ Comment 를 누를 수 있다', await panel.evaluate(() => !(document.getElementById('pick') as HTMLButtonElement).disabled && !(document.getElementById('rec') as HTMLButtonElement).disabled && !document.getElementById('link')!.hidden && !(document.getElementById('c-add') as HTMLButtonElement).disabled));
+
+      // 피커 — 누른 자리에서 켜고 피커를 켠다
+      await panel.click('#pick');
+      check('피커 — 켜지 않은 사이트를 켠다', !!(await until(async () => (await sites()).includes(origin), 5000)));
+      check('피커 — 켠 뒤 피커가 켜진다', !!(await until(async () => (await state(e, id))?.picker, 5000)), JSON.stringify(await state(e, id)));
+      check('켠 사이트 — 켤까요 줄이 없다', !!(await until(async () => (await ask()) === null, 3000)));
+      await page.keyboard.press('Escape');
+
+      // 다른 사이트로 바꾸면 — 그 사이트를 묻는다. 켜기로 켠다
+      const page2 = await e.ctx.newPage();
+      await page2.goto(SITE2, { waitUntil: 'load' });
+      await page2.bringToFront();
+      const a2 = await until(async () => ((await ask()) === `${origin2} 에서 켤까요?` ? true : null), 5000);
+      check('켜지 않은 사이트로 바꾸면 — 그 사이트를 묻는다', !!a2, String(await ask()));
+      await panel.click('#ask-on');
+      check('켜기 — 그 사이트를 켠다', !!(await until(async () => (await sites()).includes(origin2), 5000)));
+      check('켜기 — 줄이 사라지고 링크 보기', !!(await until(async () => (await ask()) === null && (await panel.evaluate(() => !document.getElementById('link')!.hidden)), 3000)));
+      const id2 = await tabId(e, origin2);
+      check('켜기 — 페이지에 들어간다', !!(await until(() => state(e, id2), 5000)));
+
+      // × — 이 사이트는 이번 세션 동안 묻지 않는다
+      await sw(e, 'disableSite', origin2, id2);
+      check('끄면 — 다시 묻는다', !!(await until(async () => ((await ask()) === `${origin2} 에서 켤까요?` ? true : null), 5000)));
+      await panel.click('#ask-x');
+      check('× — 줄이 사라진다', (await ask()) === null);
+      await panel.reload();
+      await page2.bringToFront();
+      await until(() => panel.evaluate(() => !document.getElementById('link')!.hidden), 5000);
+      await wait(500);
+      check('× — 다시 열어도 이 사이트는 묻지 않는다(세션 동안) · 꺼진 그대로', (await ask()) === null && !(await sites()).includes(origin2));
       check('패널 오류 없음', panelErrors.length === 0, panelErrors.join(' | '));
     },
   },
