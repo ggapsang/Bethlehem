@@ -1,18 +1,20 @@
 /// <reference types="chrome" />
 /* 테라리움 확장 — 사이드 패널
  *   - 피커 · 녹화 · 저장(지금 링크 하나 → 테라리움 파일 하나: 버전 · 이름 넣기, 저장 · 다른 이름으로 저장 — files.ts)
- *   - 지금 링크(origin + pathname)만 보인다: 메모 · 그룹(그룹 안에 그룹) · Comment 카드(편집 · 옮기기 · 지우기)
+ *   - 지금 사이트(origin)의 것이 한 목록으로 보인다 — 어느 링크(경로)에 달았든: 메모 · 그룹(그룹 안에 그룹) · Comment 카드(편집 · 옮기기 · 지우기).
+ *     SPA 처럼 경로가 바뀌어도 사라지지 않는다. 저장은 예전 그대로 Comment 마다 그 링크(page · url) — 읽을 때 사이트로 모은다.
+ *     지금 탭과 다른 경로에 단 카드는 그 경로를 작게 보이고, 누르면 그 주소로 간다
  *   - ＋ Comment — 피커 없이 화면 전체에 다는 Comment (화면을 찍지 않는다 — 비어 있는 Comment)
  *   - 메모 · 카드는 접을 수 있다 (링크마다 기억 — fold.ts)
  *   - 카드 · 그룹을 끌어 옮긴다 — 담는 곳(맨 위 · 그룹)마다 카드와 그룹이 섞인 한 줄 차례 (번호는 그대로 — order.ts) */
 import { imageField, imagesView } from './attach';
-import { commentsOf, getBlob } from './db';
+import { commentsOfSite, getBlob } from './db';
 import { exportLink, fileNameFor, lastVersion, recordVersion, versionOr } from './export';
 import { forgetHandle, getHandle, pickFile, picker, setHandle, writable, writeFile, type FileHandle } from './files';
 import { foldedOf, setFolded } from './fold';
 import { foldMemos, memosOf, mountMemos } from './memos';
 import { arrange, layoutOf, orderOf, sameItem, setLayout, sortBy, type Item } from './order';
-import { CHECK_OFF, CHECK_ON, groupPath, pageKey, subtree, setShowDone, settings, showDoneOf, shortUrl, type ExtComment, type Group, type RecState, type Settings, type ToContent, type ToWorker } from './shared';
+import { CHECK_OFF, CHECK_ON, groupPath, originOf, pageKey, sameSite, subtree, setShowDone, settings, showDoneOf, shortUrl, type ExtComment, type Group, type RecState, type Settings, type ToContent, type ToWorker } from './shared';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const send = <T = unknown>(m: ToWorker): Promise<T> => chrome.runtime.sendMessage(m);
@@ -22,7 +24,10 @@ const media = new Map<string, { url: string; node: HTMLImageElement | HTMLVideoE
 let used = new Set<string>();
 let folded = new Set<string>();
 let tab: chrome.tabs.Tab | undefined;
+/** 지금 사이트(origin) — 목록 · 그룹 · 메모 · 접기 · 차례 · 저장의 열쇠 */
 let page = '';
+/** 지금 탭의 링크(origin + pathname) — 카드의 경로 표시 · 예전 링크 열쇠로 둔 저장 파일 · 버전 */
+let here = '';
 let s: Settings = { sites: [], groups: [], sig: '' };
 let editing: string | null = null; // 편집 중인 Comment 카드
 /** 이름을 받는 중 — null: 맨 위에 새 그룹, 그룹 id: 그 안에 새 그룹 */
@@ -78,9 +83,17 @@ async function mediaNode<K extends 'img' | 'video'>(kind: K, sha: string, my: nu
   media.set(key, { url, node });
   return node;
 }
+const pathOf = (u: string) => {
+  try {
+    const x = new URL(u);
+    return x.pathname + x.search;
+  } catch {
+    return u;
+  }
+};
 const when = (iso: string) => new Date(iso).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const isWeb = (u: string) => /^https?:/.test(u);
-const groupsHere = () => s.groups.filter((g) => g.page === page);
+const groupsHere = () => s.groups.filter((g) => sameSite(g.page, page));
 
 /* ── 그리기 ───────────────────────────────────────────────────────── */
 async function render(): Promise<void> {
@@ -89,7 +102,8 @@ async function render(): Promise<void> {
   s = await settings();
   const url = tab?.url ?? '';
   const web = isWeb(url);
-  const next = web ? pageKey(url) : '';
+  const next = web ? originOf(url) : '';
+  here = web ? pageKey(url) : '';
   if (next !== page) {
     // 다른 링크 — 그 링크에 걸린 입력은 접는다
     editing = null;
@@ -99,7 +113,7 @@ async function render(): Promise<void> {
     closeSave();
   }
   page = next;
-  const list = page ? await commentsOf(page) : [];
+  const list = page ? await commentsOfSite(page) : [];
   if (my !== seq) return;
 
   $('link').hidden = !web;
@@ -116,7 +130,7 @@ async function render(): Promise<void> {
   $('l-title').textContent = title;
   $('l-title').title = title;
   $('l-path').textContent = shortUrl(page);
-  $('l-path').title = url;
+  $('l-path').title = page;
   if (memosFor !== page) {
     memosFor = page;
     mountMemos($('memos'), page);
@@ -316,6 +330,17 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
   head.onclick = () => void toTab({ t: 'select', id: c.id }).catch(() => {});
   draggableCard(cardEl, c.id);
   if (isFolded) return cardEl;
+  // 다른 경로에 단 것 — 그 경로를 작게, 누르면 그 주소로
+  if (c.page !== here) {
+    const a = el('a', 'card-path', pathOf(c.page));
+    a.href = c.url || c.page;
+    a.title = c.url || c.page;
+    a.onclick = (e) => {
+      e.preventDefault();
+      if (tab?.id != null) void chrome.tabs.update(tab.id, { url: c.url || c.page });
+    };
+    cardEl.append(a);
+  }
   const edited = c.updatedAt !== c.createdAt ? ` · 고침 ${when(c.updatedAt)}` : '';
   cardEl.append(el('div', 'meta', [c.author, when(c.createdAt)].filter(Boolean).join(' · ') + edited));
   if (c.body) cardEl.append(el('div', 'body', c.body));
@@ -557,7 +582,7 @@ $('done-toggle').onclick = async () => {
   await render();
 };
 $('fold-all').onclick = async () => {
-  const ids = (await commentsOf(page)).filter((c) => showDone || !c.done).map((c) => c.id);
+  const ids = (await commentsOfSite(page)).filter((c) => showDone || !c.done).map((c) => c.id);
   const all = ids.length > 0 && ids.every((id) => folded.has(id));
   await setFolded(page, ids, !all);
   await foldMemos(!all);
@@ -608,9 +633,9 @@ cForm.onkeydown = (e) => {
   }
 };
 
-/* ── 저장 — 지금 링크 하나 = 테라리움 파일 하나 (프로그램의 저장 · 다른 이름으로 저장과 같다) ──
- * 버전은 사용자가 친다 — 이 링크에서 마지막으로 저장한 버전이 채워진다(저절로 올리지 않는다), 비우면 0.1.
- * 고른 파일은 링크마다 기억(files.ts) — 저장은 그 파일에 덮어쓰고, 없으면 다른 이름으로 저장처럼 묻는다.
+/* ── 저장 — 지금 사이트 하나 = 테라리움 파일 하나 (프로그램의 저장 · 다른 이름으로 저장과 같다). 파일 이름은 지금 페이지 제목 ──
+ * 버전은 사용자가 친다 — 이 사이트에서 마지막으로 저장한 버전(없으면 예전에 이 링크에서 저장한 버전)이 채워진다(저절로 올리지 않는다), 비우면 0.1.
+ * 고른 파일은 사이트마다 기억(files.ts, 없으면 예전 링크 열쇠) — 저장은 그 파일에 덮어쓰고, 없으면 다른 이름으로 저장처럼 묻는다.
  * 파일 고르기를 못 쓰거나 쓰다 실패하면 내려받기로 */
 const savePop = $<HTMLFormElement>('save-pop');
 const saveBtn = $<HTMLButtonElement>('save');
@@ -627,11 +652,11 @@ function closeSave(): void {
 async function fillSave(): Promise<void> {
   if (saveFor === page) return;
   saveFor = page;
-  exVer.value = versionOr(await lastVersion(page));
+  exVer.value = versionOr((await lastVersion(page)) ?? (here ? await lastVersion(here) : null));
   exAuthor.value = s.sig;
 }
 async function showSaveFile(): Promise<void> {
-  const h = page ? await getHandle(page) : null;
+  const h = page ? await handleOf(page) : null;
   $('save-file').textContent = h?.name ?? '';
   $('save-file').hidden = !h;
 }
@@ -667,6 +692,9 @@ addEventListener('keydown', (e) => {
   if (!saveBtn.disabled) void saveLink(e.shiftKey);
 });
 
+/** 저장한 파일 — 사이트 열쇠, 없으면 지금 링크로 예전에 고른 것 */
+const handleOf = async (site: string): Promise<FileHandle | null> => (await getHandle(site)) ?? (here ? await getHandle(here) : null);
+
 function download(html: string, file: string): void {
   const a = el('a');
   a.href = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
@@ -691,7 +719,7 @@ async function saveLink(saveAs: boolean): Promise<void> {
     let fail = '';
     if (pick) {
       try {
-        h = saveAs ? null : await getHandle(link);
+        h = saveAs ? null : await handleOf(link);
         if (h && !(await writable(h))) h = null;
         if (!h) {
           h = await pickFile(pick, fileNameFor({ title, page: link, version }));
@@ -707,7 +735,7 @@ async function saveLink(saveAs: boolean): Promise<void> {
       page: link,
       url,
       title,
-      comments: await commentsOf(link),
+      comments: await commentsOfSite(link),
       groups: groupsInOrder().map((g) => ({ id: g.id, name: g.name, ...(g.parent ? { parent: g.parent } : {}) })),
       memos: (await memosOf(link)).map((m) => ({ title: m.title, body: m.body })),
       version,

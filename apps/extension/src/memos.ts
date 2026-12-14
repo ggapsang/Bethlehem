@@ -1,6 +1,7 @@
 /// <reference types="chrome" />
 /* 메모 — 페이지마다 사용자가 만드는 여러 장의 마크다운 글 (테라리움 문서의 자유 노트 탭 = Screen.notes · moreNotes 와 같은 모양: id · title · body)
- *   chrome.storage.local 'memos' = Record<페이지, Memo[]>. 페이지 = origin + pathname (shared.ts pageKey)
+ *   chrome.storage.local 'memos' = Record<열쇠, Memo[]>. 열쇠 = 사이트(origin), 예전 것은 링크(origin + pathname) — 보일 때는 같은 사이트의 것을 합친다(예전 링크 열쇠 다음에 사이트 열쇠).
+ *   새 메모는 사이트 열쇠에. 차례를 바꾸면 그 사이트의 메모를 사이트 열쇠 하나로 모은다(내용은 그대로)
  *   편집기는 테라리움 노트와 같은 CodeMirror 라이브 미리보기 — 커서가 있는 줄만 원문, 나머지 줄은 서식으로 보인다. 저장은 마크다운 글 그대로
  *   예전 자유 노트(IndexedDB notes, 페이지마다 하나)는 migrateNotes() 가 한 번 "메모 1" 로 옮긴다 */
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
@@ -12,6 +13,7 @@ import { checkable, livePreview } from '@manna/ui/editor/livePreview';
 import { continueList, markdown } from '@manna/ui/editor/markdownLang';
 import { allNotes } from './db';
 import { foldedOf, setFolded } from './fold';
+import { originOf, sameSite } from './shared';
 
 export interface Memo {
   id: string;
@@ -47,9 +49,20 @@ function change<T>(fn: (all: Store) => T): Promise<T> {
   return run;
 }
 
-export async function memosOf(page: string): Promise<Memo[]> {
+/** 그 사이트의 열쇠 — 예전 링크 열쇠(이름 차례) 다음에 사이트 열쇠. 크롬 저장소는 열쇠를 이름 차례로 돌려주므로 늘 같은 차례가 되게 */
+const siteKeys = (all: Store, key: string): string[] => {
+  const site = originOf(key);
+  const ks = Object.keys(all).filter((k) => sameSite(k, site));
+  return [...ks.filter((k) => k !== site).sort(), ...ks.filter((k) => k === site)];
+};
+/** 그 사이트의 메모 — 예전 링크 열쇠의 것 다음에 사이트 열쇠의 것(새 메모) */
+const siteList = (all: Store, key: string): Memo[] => siteKeys(all, key).flatMap((k) => all[k] ?? []);
+/** 그 메모가 든 열쇠의 목록 */
+const holder = (all: Store, key: string, id: string): Memo[] | undefined => siteKeys(all, key).map((k) => all[k]!).find((l) => l.some((x) => x.id === id));
+
+export async function memosOf(key: string): Promise<Memo[]> {
   await chain;
-  return (await readAll())[page] ?? [];
+  return siteList(await readAll(), key);
 }
 
 /** 다음 기본 이름 — "메모 N" (겹치지 않게) */
@@ -59,18 +72,17 @@ function nextTitle(list: Memo[]): string {
   return `메모 ${n}`;
 }
 
-export function addMemo(page: string, title?: string): Promise<Memo> {
+export function addMemo(key: string, title?: string): Promise<Memo> {
   return change((all) => {
-    const list = (all[page] ??= []);
-    const m: Memo = { id: newId(), title: title?.trim() || nextTitle(list), body: '', updatedAt: now() };
-    list.push(m);
+    const m: Memo = { id: newId(), title: title?.trim() || nextTitle(siteList(all, key)), body: '', updatedAt: now() };
+    (all[originOf(key)] ??= []).push(m);
     return m;
   });
 }
 
-export function saveMemo(page: string, id: string, patch: Partial<Pick<Memo, 'title' | 'body'>>): Promise<Memo | undefined> {
+export function saveMemo(key: string, id: string, patch: Partial<Pick<Memo, 'title' | 'body'>>): Promise<Memo | undefined> {
   return change((all) => {
-    const m = all[page]?.find((x) => x.id === id);
+    const m = holder(all, key, id)?.find((x) => x.id === id);
     if (!m) return undefined;
     if (patch.title !== undefined && patch.title.trim()) m.title = patch.title.trim();
     if (patch.body !== undefined) m.body = patch.body;
@@ -80,13 +92,14 @@ export function saveMemo(page: string, id: string, patch: Partial<Pick<Memo, 'ti
 }
 
 /** 메모 차례 바꾸기 — to 는 옮긴 뒤의 자리 (프로그램의 노트 탭 moveNoteTab 과 같다: 첫 메모 = 첫 노트 탭) */
-export function moveMemo(page: string, id: string, to: number): Promise<boolean> {
+export function moveMemo(key: string, id: string, to: number): Promise<boolean> {
   return change((all) => {
-    const list = all[page] ?? [];
+    const list = siteList(all, key);
     const from = list.findIndex((x) => x.id === id);
     if (from < 0 || from === to) return false;
     list.splice(Math.max(0, Math.min(to, list.length - 1)), 0, list.splice(from, 1)[0]!);
-    all[page] = list;
+    for (const k of Object.keys(all)) if (sameSite(k, key)) delete all[k];
+    all[originOf(key)] = list;
     return true;
   });
 }
@@ -104,9 +117,9 @@ let editorHeight: number | null = null;
 const H_MIN = 60;
 const hMax = () => Math.round(innerHeight * 0.8);
 
-export function removeMemo(page: string, id: string): Promise<boolean> {
+export function removeMemo(key: string, id: string): Promise<boolean> {
   return change((all) => {
-    const list = all[page] ?? [];
+    const list = holder(all, key, id) ?? [];
     const at = list.findIndex((x) => x.id === id);
     if (at < 0) return false;
     list.splice(at, 1);
@@ -557,7 +570,7 @@ function listen(): void {
         mounted.delete(m.host);
         continue;
       }
-      const list = all[m.page] ?? [];
+      const list = siteList(all, m.page);
       if (m.pending || m.renaming || m.host.contains(document.activeElement) || same(list, m.list)) continue;
       m.list = list.map((x) => ({ ...x }));
       if (!m.list.some((x) => x.id === m.cur)) m.cur = m.list[0]?.id ?? null;

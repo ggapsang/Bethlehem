@@ -5,8 +5,8 @@ import type { Clip } from '@core';
 import { MAX_W } from '@manna/stage/record';
 import { handleStoreImage, sameImages } from './attach';
 import { initSiteMenu } from './menu';
-import { allComments, commentsOf, deleteComment, getBlob, getComment, getNote, putBlob, putComment } from './db';
-import { originOf, pageKey, settings, sha256, subtree, type Draft, type ExtComment, type Group, type RecState, type ToContent, type ToOffscreen, type ToWorker } from './shared';
+import { allComments, commentsOf, commentsOfSite, deleteComment, getBlob, getComment, getNote, putBlob, putComment } from './db';
+import { originOf, pageKey, sameSite, settings, sha256, subtree, type Draft, type ExtComment, type Group, type RecState, type ToContent, type ToOffscreen, type ToWorker } from './shared';
 
 const SCRIPT_ID = 'terrarium-sites';
 
@@ -133,17 +133,18 @@ async function onCommand(cmd: string, tab?: chrome.tabs.Tab): Promise<void> {
 function broadcast(m: { t: 'changed'; page?: string }): void {
   chrome.runtime.sendMessage(m).catch(() => {}); // 패널이 닫혀 있으면 받을 곳이 없다
   void chrome.tabs.query({}).then((tabs) => {
-    for (const t of tabs) if (t.id != null && /^https?:/.test(t.url ?? '') && (!m.page || pageKey(t.url!) === m.page)) void toTab(t.id, { t: 'refresh' });
+    for (const t of tabs) if (t.id != null && /^https?:/.test(t.url ?? '') && (!m.page || sameSite(t.url!, m.page))) void toTab(t.id, { t: 'refresh' });
   });
 }
 
-/* ── 그룹 — 링크(page) 안에서 이름 붙여 만들고, 그룹 안에 그룹 (docs/EXTENSION_PLAN.md §3) ── */
+/* ── 그룹 — 사이트 안에서 이름 붙여 만들고, 그룹 안에 그룹 (docs/EXTENSION_PLAN.md §3).
+ *    새 그룹의 page 는 사이트(origin), 예전 그룹은 링크(origin + pathname) — 같은 사이트면 한 나무로 본다 ── */
 async function setGroups(list: Group[]): Promise<void> {
   await chrome.storage.local.set({ groups: list });
 }
 async function addGroup(page: string, name: string, parent?: string): Promise<Group> {
   const list = (await settings()).groups;
-  const up = parent ? list.find((g) => g.id === parent && g.page === page) : undefined;
+  const up = parent ? list.find((g) => g.id === parent && sameSite(g.page, page)) : undefined;
   const g: Group = { id: crypto.randomUUID(), name: name.trim().slice(0, 80) || '그룹', page, ...(up ? { parent: up.id } : {}), createdAt: new Date().toISOString() };
   await setGroups([...list, g]);
   broadcast({ t: 'changed', page });
@@ -161,13 +162,13 @@ async function placeGroup(id: string, parent: string | null, before?: string, af
   const list = (await settings()).groups;
   const g = list.find((x) => x.id === id);
   if (!g) return false;
-  const up = parent ? list.find((x) => x.id === parent && x.page === g.page) : undefined;
+  const up = parent ? list.find((x) => x.id === parent && sameSite(x.page, g.page)) : undefined;
   if (parent && (!up || subtree(id, list).has(up.id))) return false;
   const moved: Group = { ...g };
   if (up) moved.parent = up.id;
   else delete moved.parent;
   const rest = list.filter((x) => x.id !== id);
-  const sib = (x: Group) => x.page === g.page && (x.parent ?? null) === (up?.id ?? null);
+  const sib = (x: Group) => sameSite(x.page, g.page) && (x.parent ?? null) === (up?.id ?? null);
   let i = -1;
   if (before) i = rest.findIndex((x) => x.id === before && sib(x));
   else if (after) {
@@ -191,7 +192,7 @@ async function removeGroup(id: string): Promise<void> {
   if (!g) return;
   const gone = subtree(id, list);
   await setGroups(list.filter((x) => !gone.has(x.id)));
-  for (const c of await commentsOf(g.page)) {
+  for (const c of await commentsOfSite(originOf(g.page))) {
     if (!c.group || !gone.has(c.group)) continue;
     const { group: _g, ...rest } = c;
     await putComment(g.parent ? { ...rest, group: g.parent } : rest);
@@ -202,7 +203,7 @@ async function removeGroup(id: string): Promise<void> {
 
 async function save(d: Draft): Promise<ExtComment> {
   const now = new Date().toISOString();
-  const group = d.group && (await settings()).groups.some((g) => g.id === d.group && g.page === d.page) ? d.group : undefined;
+  const group = d.group && (await settings()).groups.some((g) => g.id === d.group && sameSite(g.page, d.page)) ? d.group : undefined;
   const c: ExtComment = {
     id: crypto.randomUUID(),
     version: 1,
@@ -330,8 +331,11 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
     }
     case 'storeImage':
       return handleStoreImage(m);
-    case 'list':
-      return commentsOf(m.page);
+    case 'list': {
+      // 그 링크의 Comment(마커는 앵커가 있는 그 페이지에만) — 번호(no)는 패널과 같은 사이트 차례
+      const site = await commentsOfSite(originOf(m.page));
+      return site.flatMap((c, i) => (c.page === m.page ? [{ ...c, no: i + 1 }] : []));
+    }
     case 'remove': {
       const c = await getComment(m.id);
       await deleteComment(m.id);
@@ -380,7 +384,7 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
       const c = await getComment(m.id);
       if (!c) return null;
       // 같은 링크의 그룹으로만
-      const g = m.group ? (await settings()).groups.find((x) => x.id === m.group && x.page === c.page) : undefined;
+      const g = m.group ? (await settings()).groups.find((x) => x.id === m.group && sameSite(x.page, c.page)) : undefined;
       const { group: _g, ...rest } = c;
       await putComment(g ? { ...rest, group: g.id } : rest);
       broadcast({ t: 'changed', page: c.page });

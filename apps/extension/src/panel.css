@@ -41,6 +41,8 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .editor { display: flex; flex-direction: column; gap: 6px; }
 .editor .bar { padding: 0; }
 .editor.inline { margin: 8px 12px 0; padding: 8px; border: 1px solid var(--accent); border-radius: var(--r); }
+.card-path { display: block; color: var(--text-2); font-size: 11px; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.card-path:hover { color: var(--accent); text-decoration: underline; }
 .note-msg { padding: 6px 12px 0; color: var(--text-2); font-size: 12px; word-break: break-all; white-space: pre-line; }
 .note-msg:empty { display: none; }
 .note-msg.is-err { color: var(--danger); }

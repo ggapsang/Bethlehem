@@ -346,6 +346,8 @@ const found = new Map<string, Element>();
 const lastTry = new Map<string, number>();
 const markEls = new Map<string, HTMLElement>();
 
+/** 번호 — 패널과 같은 사이트 차례(service worker 가 붙인다), 없으면 이 링크 차례 */
+const noOf = (c: ExtComment, i: number): number => (c as ExtComment & { no?: number }).no ?? i + 1;
 async function load(): Promise<void> {
   if (!alive()) return off();
   list = await send<ExtComment[]>({ t: 'list', page }).catch(() => []);
@@ -361,7 +363,7 @@ async function load(): Promise<void> {
 
 function select(id: string): void {
   const i = list.findIndex((c) => c.id === id);
-  if (i >= 0) void view(list[i], i + 1);
+  if (i >= 0) void view(list[i], noOf(list[i], i));
 }
 
 /** 요소를 찾아 마커를 놓는다 — 이미 찾은 요소가 그대로면 그대로, 아니면 다시 찾기(1초에 한 번) */
@@ -399,7 +401,7 @@ function place(): void {
       marks.append(m);
       markEls.set(c.id, m);
     }
-    m.textContent = String(i + 1);
+    m.textContent = String(noOf(c, i));
     m.title = c.title ?? '';
     m.classList.toggle('is-sel', selected === c.id);
     m.classList.toggle('is-done', !!c.done);

@@ -9,11 +9,12 @@ import { check, launchExt, onCleanup, openDoc, tempDir, until, wait, type ExtCtx
 /** 사이트 대신 — example/proto(OHT 모니터링: 캔버스 · 실시간 표 · 탭)를 로컬 http 로 띄운다.
  *  사내 사이트(KAIROS · semicon-xms)는 이 PC 에서 띄운 자동화 크롬이 열지 못하거나(ERR_BLOCKED_BY_CLIENT) 내려가 있을 때가 있어, 늘 되는 것으로 */
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.woff2': 'font/woff2' };
-function serve(dir: string): Promise<{ url: string; server: Server }> {
+/** spa — 없는 경로도 index.html 로 (경로만 바뀌는 사이트처럼) */
+function serve(dir: string, spa = false): Promise<{ url: string; server: Server }> {
   const root = resolve(dir);
   const server = createServer((req, res) => {
     const p = normalize(join(root, decodeURIComponent((req.url ?? '/').split('?')[0])));
-    const f = p.startsWith(root) && existsSync(p) && statSync(p).isDirectory() ? join(p, 'index.html') : p;
+    const f = p.startsWith(root) && existsSync(p) && statSync(p).isDirectory() ? join(p, 'index.html') : spa && p.startsWith(root) && !existsSync(p) ? join(root, 'index.html') : p;
     if (!f.startsWith(root) || !existsSync(f)) return void res.writeHead(404).end();
     res.writeHead(200, { 'content-type': TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream' });
     createReadStream(f).pipe(res);
@@ -372,7 +373,7 @@ export const extSpecs: Spec[] = [
       await panel.fill('.name-in', '상태 표');
       await panel.press('.name-in', 'Enter');
       const g1 = await until(async () => (await sw<{ groups: { id: string; name: string; page: string; parent?: string }[] }>(e, 'settings')).groups.find((g) => g.name === '상태 표'), 3000);
-      check('+ 그룹 — 이 링크에 생긴다', !!g1 && g1.page === rootPage && !g1.parent, JSON.stringify(g1));
+      check('+ 그룹 — 이 사이트에 생긴다', !!g1 && g1.page === origin && !g1.parent, JSON.stringify(g1));
       if (!g1) return;
       await panel.click(`.group[data-id="${g1.id}"] .add`);
       await panel.fill('.name-in', '지적');
@@ -464,7 +465,7 @@ export const extSpecs: Spec[] = [
       await panel.fill('.name-in', '보류');
       await panel.press('.name-in', 'Enter');
       type G = { id: string; name: string; page: string; parent?: string };
-      const gs = async () => (await sw<{ groups: G[] }>(e, 'settings')).groups.filter((g) => g.page === rootPage);
+      const gs = async () => (await sw<{ groups: G[] }>(e, 'settings')).groups.filter((g) => new URL(g.page).origin === origin);
       const g3 = await until(async () => (await gs()).find((g) => g.name === '보류'), 3000);
       check('그룹 하나 더 — 맨 위에', !!g3 && !g3.parent);
       if (g3) {
@@ -520,13 +521,14 @@ export const extSpecs: Spec[] = [
         await panel.reload();
         await page.bringToFront();
         check('섞인 차례 — 다시 열어도 기억한다', !!(await until(async () => JSON.stringify(await rootSeq().catch(() => [])) === r0 && JSON.stringify(await inG1().catch(() => [])) === i0, 5000)), `${r0} ${i0}`);
-        // 예전 차례(카드 차례만)는 그룹 먼저 · 카드는 그 차례로 옮겨 온다
-        await e.sw.evaluate(async ([p, a, b]) => {
+        // 예전 차례(링크 열쇠, 카드 차례만)는 그룹 먼저 · 카드는 그 차례로 옮겨 온다
+        await e.sw.evaluate(async ([p, o, a, b]) => {
           const r = await chrome.storage.local.get('layout');
           const lay: Record<string, unknown> = { ...((r.layout as Record<string, unknown> | undefined) ?? {}) };
           delete lay[p];
+          delete lay[o];
           await chrome.storage.local.set({ layout: lay, order: { [p]: [a, b] } });
-        }, [rootPage, c2.id, c1.id] as const);
+        }, [rootPage, origin, c2.id, c1.id] as const);
         await panel.reload();
         await page.bringToFront();
         const mig = await until(async () => { const v = await inG1().catch(() => [] as string[]); return v.length >= 4 ? v : null; }, 5000);
@@ -536,22 +538,23 @@ export const extSpecs: Spec[] = [
         await until(async () => !(await panel.$(cs(c1.id))) && !(await panel.$(cs(c2.id))), 3000);
       }
 
-      // 다른 링크 — 그 링크의 것만 (이 링크의 Comment · 그룹은 안 보인다)
+      // 다른 링크(같은 사이트) — 사이트의 것이 그대로 보이고, 다른 경로에 단 카드는 그 경로를 작게
       await page.goto(SITE + 'index.html', { waitUntil: 'load' });
-      const other = await until(() => panel.evaluate(() => document.getElementById('l-path')!.textContent!.endsWith('/index.html') && document.querySelectorAll('.card, .group').length === 0), 5000);
-      check('다른 링크 — 그 링크의 것만 보인다', !!other);
+      const other = await until(() => panel.evaluate((c) => document.getElementById('l-path')!.textContent!.endsWith('/') && !!document.querySelector(c) && document.querySelector(`${c} .card-path`)?.textContent === '/', card), 5000);
+      check('다른 링크(같은 사이트) — 같은 목록, 카드에 단 경로', !!other);
       await page.goto(SITE, { waitUntil: 'load' });
       await until(() => panel.$(card), 5000);
 
       // 저장 — 지금 링크 하나 = 테라리움 파일 하나. 디스켓 단추 → 버전 · 작성자 · 저장(Ctrl+S) · 다른 이름으로 저장(Ctrl+Shift+S)
       // 메모 차례(탭을 끌어 바꾼 차례) = 노트 탭 차례 — 첫 메모가 첫 노트
-      await e.sw.evaluate(async (p) => {
+      await e.sw.evaluate(async (o) => {
         const r = await chrome.storage.local.get('memos');
         const all = { ...((r.memos as Record<string, unknown[]> | undefined) ?? {}) };
         const at = new Date().toISOString();
-        all[p] = ['셋', '하나', '둘'].map((t, i) => ({ id: 'mm' + i, title: t, body: t + ' 본문', updatedAt: at }));
+        for (const k of Object.keys(all)) if (new URL(k).origin === o) delete all[k];
+        all[o] = ['셋', '하나', '둘'].map((t, i) => ({ id: 'mm' + i, title: t, body: t + ' 본문', updatedAt: at }));
         await chrome.storage.local.set({ memos: all });
-      }, rootPage);
+      }, origin);
       const title = (await page.title()).trim();
       // 파일 고르기(showSaveFilePicker)는 headless 로 누를 수 없다 — 패널의 OPFS 에 진짜 FileSystemFileHandle 을 만들어 돌려주는 가짜로.
       // 고른 횟수 · 옵션은 localStorage 에 (다시 열어도 센다). pickMode: cancel = 닫기, fail = 쓰기가 실패하는 핸들
@@ -980,6 +983,74 @@ export const extSpecs: Spec[] = [
       }, e2.id);
       check('다시 켠 크롬 — 확장 오류 목록 비어 있음', list2.length === 0, list2.join(' | '));
       check('다시 켠 크롬 — 탭 콘솔 오류 없음', pageErrs.length === 0, pageErrs.join(' | '));
+    },
+  },
+  {
+    // 사이트 단위 — 같은 사이트(origin)의 것은 어느 경로에 달았든 한 목록. 다른 사이트는 안 보인다. 아무것도 지우지 않는다
+    name: 'ext-site',
+    kind: 'ext',
+    files,
+    async run() {
+      const { url: SITE, server } = await serve('example/proto', true);
+      const e = await launchExt();
+      onCleanup(() => server.close());
+      const origin = new URL(SITE).origin;
+      const OTHER = SITE.replace('127.0.0.1', 'localhost');
+      const at = (p: string) => origin + p;
+      const ca = await sw<Saved>(e, 'save', { url: at('/a/editor?id=7'), page: at('/a/editor'), title: '에디터에서', body: '' });
+      const cb = await sw<Saved>(e, 'save', { url: at('/b'), page: at('/b'), title: '비에서', body: '' });
+      const cx = await sw<Saved>(e, 'save', { url: OTHER, page: new URL(OTHER).origin + '/', title: '다른 사이트', body: '' });
+      // 예전 링크 열쇠로 둔 메모 · 그룹
+      await e.sw.evaluate(async ([pa, pb]) => {
+        const now = new Date().toISOString();
+        await chrome.storage.local.set({ memos: { [pa]: [{ id: 'm1', title: '에디터 메모', body: '본문', updatedAt: now }] }, groups: [{ id: 'g1', name: '비 그룹', page: pb, createdAt: now }] });
+      }, [at('/a/editor'), at('/b')] as const);
+      const snapshot = () => e.sw.evaluate(async () => JSON.stringify({ c: ((await (self as unknown as { __terr: { all(): Promise<{ id: string; page: string; url: string }[]> } }).__terr.all()).map((x) => [x.id, x.page, x.url])), m: (await chrome.storage.local.get('memos')).memos, g: (await chrome.storage.local.get('groups')).groups }));
+      const before = await snapshot();
+
+      const page = await e.ctx.newPage();
+      await page.goto(at('/c'), { waitUntil: 'load' });
+      const panel = await e.ctx.newPage();
+      const panelErrors: string[] = [];
+      panel.on('pageerror', (x) => panelErrors.push(x.message));
+      await panel.goto(`chrome-extension://${e.id}/panel.html`);
+      await page.bringToFront();
+      const view = () => panel.evaluate(() => ({
+        cards: [...document.querySelectorAll('.card')].map((c) => (c as HTMLElement).dataset.id!),
+        paths: [...document.querySelectorAll('.card .card-path')].map((a) => a.textContent),
+        groups: [...document.querySelectorAll('.group .name')].map((g) => g.textContent),
+        memos: [...document.querySelectorAll('#memos .memo-tab .memo-name')].map((t) => t.textContent),
+        site: document.getElementById('l-path')!.textContent,
+      }));
+      const v = await until(async () => {
+        const x = await view();
+        return x.cards.length === 2 && x.memos.length ? x : null;
+      }, 6000);
+      check('/a/editor · /b 에 단 것이 /c 에서 함께 보인다', !!v && v.cards.includes(ca.id) && v.cards.includes(cb.id), JSON.stringify(v ?? (await view())));
+      check('다른 사이트의 것은 안 보인다', !!v && !v.cards.includes(cx.id));
+      check('카드 — 단 경로를 작게', !!v && v.paths.join(',') === '/a/editor,/b', JSON.stringify(v?.paths));
+      check('예전 링크 열쇠의 메모 · 그룹도 보인다', !!v && v.memos.includes('에디터 메모') && v.groups.includes('비 그룹'), JSON.stringify(v));
+      check('머리 — 사이트(호스트)', v?.site === `${new URL(SITE).host}/`, v?.site ?? '');
+
+      // 경로를 누르면 그 주소로 — 목록은 그대로
+      await panel.click(`.card[data-id="${ca.id}"] .card-path`);
+      const moved = await until(async () => (page.url() === at('/a/editor?id=7') ? true : null), 5000);
+      check('경로를 누르면 그 주소로 간다', !!moved, page.url());
+      const v2 = await until(async () => {
+        const x = await view();
+        return x.cards.length === 2 && x.paths.join(',') === '/b' ? x : null;
+      }, 5000);
+      check('경로가 바뀌어도 사라지지 않는다(지금 경로의 카드는 경로 없음)', !!v2, JSON.stringify(await view()));
+
+      // 다른 사이트로 가면 그 사이트의 것만
+      await page.goto(OTHER, { waitUntil: 'load' });
+      const v3 = await until(async () => {
+        const x = await view();
+        return x.cards.length === 1 && x.cards[0] === cx.id ? x : null;
+      }, 5000);
+      check('다른 사이트 — 그 사이트의 것만', !!v3, JSON.stringify(await view()));
+      check('아무것도 지우지 않는다(Comment page · url · 메모 · 그룹 그대로)', (await snapshot()) === before, `${before} → ${await snapshot()}`);
+      check('패널 오류 없음', panelErrors.length === 0, panelErrors.join(' | '));
     },
   },
 ];

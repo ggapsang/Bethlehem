@@ -83,6 +83,13 @@ export const originOf = (url: string): string => {
     return '';
   }
 };
+/** 같은 사이트(origin)인가 — 열쇠가 예전 링크(origin + pathname)든 사이트(origin)든 */
+export const sameSite = (a: string, b: string): boolean => !!a && originOf(a) === originOf(b);
+/** 링크(페이지) · 사이트 열쇠로 둔 값들 중 그 사이트의 것 — 사이트 열쇠 먼저, 나머지는 둔 차례대로 */
+export function siteValues<T>(rec: Record<string, T>, site: string): T[] {
+  const keys = Object.keys(rec).filter((k) => sameSite(k, site));
+  return [...keys.filter((k) => k === site), ...keys.filter((k) => k !== site)].map((k) => rec[k]!);
+}
 /** 화면에 보이는 주소 — `호스트/경로` */
 export function shortUrl(url: string): string {
   try {
@@ -147,17 +154,19 @@ export async function settings(): Promise<Settings> {
   return { sites: (s.sites as string[]) ?? [], groups: (s.groups as Group[]) ?? [], sig: (s.sig as string) ?? '' };
 }
 
-/* 완료 — 프로그램과 같다: 지우지 않고 숨긴다, 번호는 그대로. "완료 보기" 는 링크마다 (chrome.storage.local showDone) */
+/* 완료 — 프로그램과 같다: 지우지 않고 숨긴다, 번호는 그대로. "완료 보기" 는 사이트마다 (chrome.storage.local showDone — 예전 링크 열쇠도 그 사이트로 읽는다) */
 export const CHECK_OFF = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/></svg>';
 export const CHECK_ON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="M5 8.2l2 2 4-4.2" stroke="#fff" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-export async function showDoneOf(page: string): Promise<boolean> {
+export async function showDoneOf(key: string): Promise<boolean> {
   const r = await chrome.storage.local.get('showDone');
-  return !!((r.showDone as Record<string, boolean> | undefined) ?? {})[page];
+  return siteValues((r.showDone as Record<string, boolean> | undefined) ?? {}, key).some(Boolean);
 }
-export async function setShowDone(page: string, on: boolean): Promise<void> {
+/** 사이트 열쇠 하나로 — 같은 사이트의 예전 링크 열쇠는 걷는다(사이트 열쇠가 대신한다) */
+export async function setShowDone(key: string, on: boolean): Promise<void> {
+  const site = originOf(key);
   const r = await chrome.storage.local.get('showDone');
   const all = { ...((r.showDone as Record<string, boolean> | undefined) ?? {}) };
-  if (on) all[page] = true;
-  else delete all[page];
+  for (const k of Object.keys(all)) if (sameSite(k, site)) delete all[k];
+  if (on) all[site] = true;
   await chrome.storage.local.set({ showDone: all });
 }

@@ -35,7 +35,14 @@ async function bundle(): Promise<string> {
   return o.output.find((x) => x.type === 'chunk')!.code!;
 }
 
-const memos = (p: Page, page: string) => p.evaluate(async (k) => (((await chrome.storage.local.get('memos')).memos ?? {}) as Record<string, Memo[]>)[k] ?? [], page);
+/** 그 사이트의 메모 — 사이트 열쇠 · 예전 링크 열쇠를 둔 차례대로 (memos.ts 와 같다) */
+const memos = (p: Page, page: string) =>
+  p.evaluate(async (k) => {
+    const site = new URL(k).origin;
+    const all = ((await chrome.storage.local.get('memos')).memos ?? {}) as Record<string, Memo[]>;
+    const ks = Object.keys(all).filter((x) => new URL(x).origin === site);
+    return [...ks.filter((x) => x !== site).sort(), ...ks.filter((x) => x === site)].flatMap((x) => all[x] ?? []);
+  }, page);
 const tabs = (p: Page) => p.$$eval('#memo-host .memo-tab', (ts) => ts.map((t) => ({ text: t.querySelector('.memo-name')?.textContent ?? '', on: t.classList.contains('is-on') })));
 const lines = (p: Page) => p.$$eval('#memo-host .cm-line', (ls) => ls.map((l) => l.textContent ?? ''));
 const mount = (p: Page, page: string) => p.evaluate((k) => (window as unknown as { terr_memos: { mountMemos: (h: HTMLElement, p: string) => void } }).terr_memos.mountMemos(document.getElementById('memo-host')!, k), page);

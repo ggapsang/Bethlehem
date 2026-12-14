@@ -1,6 +1,6 @@
 /* 확장 저장소 — 확장 출처의 IndexedDB. Comment · 예전 자유 노트 JSON 과 그림 · 영상(내용 해시로 한 번만)
  * service worker 와 사이드 패널이 같이 연다 (같은 출처) */
-import type { ExtComment, Note } from './shared';
+import { sameSite, type ExtComment, type Note } from './shared';
 
 const NAME = 'terrarium';
 let opening: Promise<IDBDatabase> | null = null;
@@ -53,6 +53,10 @@ export async function deleteComment(id: string): Promise<void> {
 export async function commentsOf(page: string): Promise<ExtComment[]> {
   const list = await req((await store('comments', 'readonly')).index('page').getAll(page));
   return (list as ExtComment[]).sort(byTime);
+}
+/** 그 사이트(origin)의 Comment 모두 — 어느 링크에 달았든. 단 차례대로 (번호 = 차례) */
+export async function commentsOfSite(origin: string): Promise<ExtComment[]> {
+  return (await allComments()).filter((c) => sameSite(c.page, origin));
 }
 export async function allComments(): Promise<ExtComment[]> {
   return ((await req((await store('comments', 'readonly')).getAll())) as ExtComment[]).sort(byTime);
