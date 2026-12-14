@@ -171,6 +171,19 @@ export interface Reply {
   at: string;
   /** 마크다운 */
   body: string;
+  /** Jira 댓글 id — 크롬 확장이 이 답글을 Jira 댓글로 올렸거나 Jira 댓글을 답글로 가져왔을 때. 같은 댓글을 두 번 넣지 않는다 */
+  jira?: string;
+}
+
+/** 이 Comment 로 만든 Jira 이슈 (크롬 확장의 Jira 연동). 없어도 된다 — 문서는 키 · 주소만 보인다 */
+export interface JiraLink {
+  key: string;
+  url: string;
+  /** 보낸 사이트(origin) */
+  site: string;
+  sentAt: string;
+  /** 마지막으로 본 Jira 상태 이름 (예: 해야 할 일 · 완료) */
+  status?: string;
 }
 
 export interface Change {
@@ -204,6 +217,8 @@ export interface Annotation {
   images?: ImageRef[];
   /** 달 때의 화면 전체 — 나중에 이 Comment 를 열면 이 그림과 박스가 보인다 */
   shot?: Shot;
+  /** 크롬 확장에서 Jira 로 보낸 이슈 — 없으면 보내지 않은 것 */
+  jira?: JiraLink;
   author: string;
   createdAt: string;
   updatedAt: string;

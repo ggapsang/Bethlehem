@@ -10,7 +10,7 @@ import { check, launchExt, onCleanup, openDoc, tempDir, until, wait, type ExtCtx
  *  사내 사이트(KAIROS · semicon-xms)는 이 PC 에서 띄운 자동화 크롬이 열지 못하거나(ERR_BLOCKED_BY_CLIENT) 내려가 있을 때가 있어, 늘 되는 것으로 */
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.woff2': 'font/woff2' };
 /** spa — 없는 경로도 index.html 로 (경로만 바뀌는 사이트처럼) */
-function serve(dir: string, spa = false): Promise<{ url: string; server: Server }> {
+export function serve(dir: string, spa = false): Promise<{ url: string; server: Server }> {
   const root = resolve(dir);
   const server = createServer((req, res) => {
     const p = normalize(join(root, decodeURIComponent((req.url ?? '/').split('?')[0])));
@@ -242,7 +242,7 @@ export const extSpecs: Spec[] = [
       const stored = async () => (await e.sw.evaluate(() => chrome.storage.local.get('theme'))).theme as string | undefined;
       const first = await look();
       check('테마 — 처음은 테라리움(바탕 #EEF2EA)', first.t === 'terrarium' && first.bg === 'rgb(238, 242, 234)', JSON.stringify(first));
-      check('테마 — 머리 오른쪽 끝 두 색 동그라미, 글 없이 제목만', await panel.$eval('#theme', (b) => b.textContent!.trim() === '' && b.getAttribute('title') === '테마' && !!b.querySelector('.sw i') && b.parentElement!.lastElementChild === b && b.previousElementSibling?.classList.contains('grow') === true && b.previousElementSibling.previousElementSibling?.classList.contains('save-wrap') === true));
+      check('테마 — 머리 오른쪽 두 색 동그라미(그 뒤는 설정 톱니), 글 없이 제목만', await panel.$eval('#theme', (b) => b.textContent!.trim() === '' && b.getAttribute('title') === '테마' && !!b.querySelector('.sw i') && b.nextElementSibling?.id === 'settings' && b.parentElement!.lastElementChild === b.nextElementSibling && b.previousElementSibling?.classList.contains('grow') === true && b.previousElementSibling.previousElementSibling?.classList.contains('save-wrap') === true));
       check('머리 — 앱 아이콘이 없다(크롬 패널 제목에 있다)', !(await panel.$('header img')));
       check('머리 — "테라리움" 글자가 없다(크롬 패널 제목과 겹친다)', !(await panel.$('header strong')) && !((await panel.textContent('header')) ?? '').includes('테라리움'));
       await panel.click('#theme');
@@ -293,7 +293,7 @@ export const extSpecs: Spec[] = [
       // 패널에서 편집
       const card = `.card[data-id="${a.id}"]`;
       const actsIcons = await panel.$$eval(`${card} .acts > *`, (x) => x.map((b) => `${b.className}:${(b as HTMLElement).getAttribute('aria-label')}:${b.textContent!.trim()}:${!!b.querySelector('svg')}`).join('|'));
-      check('카드 줄 — 편집 · 지우기는 아이콘(글 없음), 그룹은 폴더 단추', /^btn ico edit-ico:편집::true\|btn grp-pick none:그룹 없음:그룹 없음:true\|btn ico del-ico:지우기::true$/.test(actsIcons) && !(await panel.$(`${card} select`)), actsIcons);
+      check('카드 줄 — 편집 · 답글 · Jira로 보내기 · 지우기는 아이콘(글 없음), 그룹은 폴더 단추', /^btn ico edit-ico:편집::true\|btn ico reply-ico:답글::true\|btn grp-pick none:그룹 없음:그룹 없음:true\|btn ico jira:Jira로 보내기::true\|btn ico del-ico:지우기::true$/.test(actsIcons) && !(await panel.$(`${card} select`)), actsIcons);
       await panel.click(`${card} .edit-ico`);
       await panel.fill(`${card} textarea`, '패널에서 고친 글');
       await panel.click(`${card} button:has-text("저장")`);

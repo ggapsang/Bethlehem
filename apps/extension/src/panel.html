@@ -20,7 +20,10 @@
     </span>
     <span class="grow"></span>
     <button class="theme" id="theme" type="button" title="테마" aria-label="테마"><span class="sw"><i></i></span></button>
+    <button class="gear" id="settings" type="button" title="설정" aria-label="설정" aria-haspopup="dialog" aria-expanded="false"></button>
   </header>
+  <div class="scrim" id="jira-scrim" hidden></div>
+  <section class="sheet" id="jira-sheet" role="dialog" aria-label="설정" hidden></section>
 
   <div class="ask" id="ask" hidden>
     <span class="ask-text" id="ask-text"></span>
@@ -29,6 +32,7 @@
   </div>
 
   <div class="note-msg" id="msg"></div>
+  <div class="jira-line" id="jira-line" hidden><span class="jl-text"></span><button class="btn small primary jl-login" type="button" hidden>Jira Login</button></div>
 
   <section class="link" id="link" hidden>
     <div class="link-head">

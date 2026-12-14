@@ -4,6 +4,7 @@
 import type { Clip } from '@core';
 import { MAX_W } from '@manna/stage/record';
 import { handleStoreImage, sameImages } from './attach';
+import { addReply, asError, baseForSite, checkMap, hooks as jiraHooks, meta, openGroupIssue, openIssue, projects, pushDone, pushEdit, sendComment, sendGroup, sentComments, sync as jiraSync } from './jira';
 import { initSiteMenu } from './menu';
 import { takeChunks } from './recdb';
 import { allComments, commentsOf, commentsOfSite, deleteComment, getBlob, getComment, getNote, putBlob, putComment } from './db';
@@ -140,6 +141,8 @@ function broadcast(m: { t: 'changed'; page?: string }): void {
     for (const t of tabs) if (t.id != null && /^https?:/.test(t.url ?? '') && (!m.page || sameSite(t.url!, m.page))) void toTab(t.id, { t: 'refresh' });
   });
 }
+
+jiraHooks.changed = (page) => broadcast({ t: 'changed', page });
 
 /* ── 그룹 — 사이트 안에서 이름 붙여 만들고, 그룹 안에 그룹 (docs/EXTENSION_PLAN.md §3).
  *    새 그룹의 page 는 사이트(origin), 예전 그룹은 링크(origin + pathname) — 같은 사이트면 한 나무로 본다 ── */
@@ -419,8 +422,12 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
       }
       if (next.history.length === c.history.length) return c;
       next.updatedAt = at;
+      // 보낸 Comment — 제목 · 본문이 바뀌었으면 이슈도 (못 넣으면 dirty 가 남아 다음 동기화 때)
+      const textChanged = next.title !== c.title || next.body !== c.body;
+      if (next.jira && textChanged) next.jira = { ...next.jira, dirty: true };
       await putComment(next);
       broadcast({ t: 'changed', page: c.page });
+      if (next.jira) void pushEdit(next.id);
       return next;
     }
     case 'done': {
@@ -433,6 +440,8 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
       else delete next.done;
       await putComment(next);
       broadcast({ t: 'changed', page: c.page });
+      // 보낸 Comment — Jira 상태도 (기다리지 않는다: 막혀도 완료는 그대로, 다음 동기화 때 다시)
+      if (next.jira) void pushDone(next.id);
       return next;
     }
     case 'move': {
@@ -468,6 +477,26 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
       return true;
     case 'blob':
       return dataUrl(m.sha);
+    case 'reply':
+      return addReply(m.id, m.body, m.author ?? (await settings()).sig);
+    case 'jiraCheck':
+      return checkMap(m.map).catch((e) => asError(e, m.map.base));
+    case 'jiraProjects':
+      return projects(m.base).then((list) => ({ list }), (e) => asError(e, m.base));
+    case 'jiraMeta':
+      return meta(m.base, m.project, m.type).then((r) => ({ types: r.types, hasLabels: r.hasLabels, deploy: r.d }), (e) => asError(e, m.base));
+    case 'jiraSend': {
+      const c = await getComment(m.id);
+      return sendComment(m.id).catch(async (e) => asError(e, c ? await baseForSite(originOf(c.page)) : undefined));
+    }
+    case 'jiraSendGroup': {
+      const g = (await settings()).groups.find((x) => x.id === m.group);
+      return sendGroup(m.group, m.mode).catch(async (e) => asError(e, g ? await baseForSite(originOf(g.page)) : undefined));
+    }
+    case 'jiraOpen':
+      return (m.group ? openGroupIssue(m.group) : openIssue(m.id!)).catch((e) => asError(e));
+    case 'jiraSync':
+      return jiraSync(m.site);
     case 'rec': {
       const tabId = m.tabId ?? sender.tab?.id ?? (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.id;
       if (tabId == null) return m.display ? { display: true, w: 1280, h: 720 } : { error: '녹화할 탭이 없습니다.' };
@@ -491,4 +520,4 @@ chrome.runtime.onMessage.addListener((m: ToWorker & { to?: string }, sender, rep
 });
 
 /* 테스트(스모크)가 service worker 에서 부른다 — 아이콘 · 단축키를 누를 수 없으므로 */
-Object.assign(self, { __terr: { enableSite, disableSite, toggleRec, sites, list: commentsOf, all: allComments, note: getNote, settings, addGroup, placeGroup, save, putBlob } });
+Object.assign(self, { __terr: { enableSite, disableSite, toggleRec, sites, list: commentsOf, all: allComments, note: getNote, settings, addGroup, placeGroup, save, putBlob, get: getComment, jiraSync, jiraSent: sentComments } });

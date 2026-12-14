@@ -99,6 +99,11 @@ function toAnnotation(c: LinkComment, group?: string, author?: string): Annotati
   delete a.project;
   delete a.manual;
   delete a.group;
+  // Jira — 문서에는 이슈 키 · 주소 · 사이트 · 보낸 시각 · 상태만 (확장의 동기화 표시는 걷는다)
+  if (c.jira) {
+    const { key, url, site, sentAt, status } = c.jira;
+    a.jira = { key, url, site, sentAt, ...(status ? { status } : {}) };
+  }
   if (group) a.group = group;
   if (author && !a.author?.trim()) a.author = author;
   return { ...a, version: 1 };

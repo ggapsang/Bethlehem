@@ -1,16 +1,32 @@
 /* 테라리움 크롬 확장 — 여러 부분(service worker · content script · 사이드 패널 · offscreen)이 같이 쓰는 것
  * 데이터는 테라리움 문서와 같은 모양이다(Annotation · Shot · Clip) — 내보내기가 serializeManna 한 번이 되게 (docs/EXTENSION_PLAN.md §5.2) */
-import type { Annotation, Clip, Fingerprint, ImageRef, Region, Shot } from '@core';
+import type { Annotation, Clip, Fingerprint, ImageRef, JiraLink, Region, Shot } from '@core';
 
 /** 확장에 저장하는 Comment — 문서의 Annotation 에 어느 페이지인지를 더한 것.
  *  group(Annotation 의 것) = 이 링크 안의 그룹 id — 없으면 그룹 밖. 내보내면 그대로 문서의 Comment 그룹이 된다 */
 export interface ExtComment extends Annotation {
+  /** 보낸 Jira 이슈 — 내보낼 때는 키 · 주소 · 사이트 · 보낸 시각 · 상태만 (jira.ts) */
+  jira?: ExtJira;
   /** 화면(페이지) 열쇠 — origin + pathname. 링크 하나 = 패널 하나 = 내보내는 파일 하나 */
   page: string;
   /** 달 때의 전체 주소 */
   url: string;
   /** 달 때의 페이지 제목 */
   pageTitle?: string;
+}
+
+/** Comment 에 둔 Jira 이슈 — 문서에 들어가는 것(JiraLink) + 확장만 쓰는 동기화 표시 */
+export interface ExtJira extends JiraLink {
+  /** 상태 분류 — new · indeterminate · done */
+  cat?: string;
+  /** Jira 에 올린 첨부(그림 · 영상 · 캡처)의 sha — 다시 올리지 않는다 */
+  att?: string[];
+  /** 너무 커서 Jira 가 받지 않은 첨부의 sha — 다시 올리지 않는다 */
+  big?: string[];
+  /** 완료를 바꿨는데 Jira 에 아직 못 넣었다 — 다음 동기화 때 다시 (그동안 Jira 상태로 덮지 않는다) */
+  wantDone?: boolean;
+  /** 제목 · 본문을 고쳤는데 Jira 에 아직 못 넣었다 */
+  dirty?: boolean;
 }
 
 /** 그룹 — 링크(page) 안에서만 산다. parent 가 있으면 그 그룹 안의 그룹 (몇 겹이든) */
@@ -130,7 +146,17 @@ export type ToWorker =
   | { t: 'removeGroup'; id: string }
   /** 그룹 옮기기 — parent 안으로(null = 맨 위), before / after 그룹 옆에. 둘 다 없으면 그 자리 끝 */
   | { t: 'placeGroup'; id: string; parent: string | null; before?: string; after?: string }
-  | { t: 'setSig'; sig: string };
+  | { t: 'setSig'; sig: string }
+  /** 답글 — 보낸 Comment 면 Jira 댓글로도 */
+  | { t: 'reply'; id: string; body: string; author?: string }
+  /* Jira (jira.ts) */
+  | { t: 'jiraCheck'; map: JiraMap }
+  | { t: 'jiraProjects'; base: string }
+  | { t: 'jiraMeta'; base: string; project: string; type?: string }
+  | { t: 'jiraSend'; id: string }
+  | { t: 'jiraSendGroup'; group: string; mode: 'label' | 'parent' }
+  | { t: 'jiraOpen'; id?: string; group?: string }
+  | { t: 'jiraSync'; site: string };
 
 /** service worker · 패널 → content script */
 export type ToContent = { t: 'picker'; on?: boolean } | { t: 'esc' } | { t: 'select'; id: string } | { t: 'refresh' } | { t: 'trace'; on: boolean } | { t: 'off' } | { t: 'state' };
@@ -153,6 +179,77 @@ export interface RecDisplay {
   display: true;
   w: number;
   h: number;
+}
+
+/* ── Jira — 사이트(origin)마다 Jira 한 곳 (chrome.storage.local jira · jiraAuth) ── */
+/** 설정 창의 한 줄 */
+export interface JiraMap {
+  /** 테라리움을 쓰는 사이트(origin) */
+  site: string;
+  /** Jira 주소 (origin, 예: https://example.atlassian.net) */
+  base: string;
+  /** 프로젝트 키 */
+  project: string;
+  projectName?: string;
+  /** 이슈 유형 id · 이름 */
+  type: string;
+  typeName?: string;
+  /** 라벨 — 비어 있으면 보내지 않는다 */
+  labels: string[];
+  /** 프로젝트 만들기 화면에 라벨 칸이 있는가 — false 면 라벨 칸을 숨기고 보내지 않는다. 모르면 undefined */
+  hasLabels?: boolean;
+}
+/** 그룹을 상위 이슈로 보낸 것 — 그룹 id → 이슈 */
+export interface JiraGroupIssue {
+  key: string;
+  url: string;
+  site: string;
+  sentAt: string;
+}
+export interface JiraStore {
+  maps: JiraMap[];
+  groups: Record<string, JiraGroupIssue>;
+  /** Jira 주소 → Cloud · Server(데이터 센터 포함) — serverInfo 로 한 번 */
+  deploy: Record<string, 'Cloud' | 'Server'>;
+  /** Jira 주소 → 로그인한 사람 이름 (연결 확인 때) */
+  who: Record<string, string>;
+}
+/** 개인 API 토큰 — Jira 호스트마다. 로그인(쿠키)이 막힐 때만 쓴다. 내보내지 않는다 */
+export interface JiraToken {
+  /** Cloud — 이메일 + API 토큰(기본 인증). 비우면 데이터 센터 개인 토큰(Bearer) */
+  email?: string;
+  token: string;
+}
+export async function jiraStore(): Promise<JiraStore> {
+  const r = (await chrome.storage.local.get('jira')).jira as Partial<JiraStore> | undefined;
+  return { maps: r?.maps ?? [], groups: r?.groups ?? {}, deploy: r?.deploy ?? {}, who: r?.who ?? {} };
+}
+export async function setJiraStore(patch: Partial<JiraStore>): Promise<void> {
+  await chrome.storage.local.set({ jira: { ...(await jiraStore()), ...patch } });
+}
+export async function jiraTokens(): Promise<Record<string, JiraToken>> {
+  return ((await chrome.storage.local.get('jiraAuth')).jiraAuth as Record<string, JiraToken> | undefined) ?? {};
+}
+/** Jira 주소 → origin(+ 경로, 끝의 / 는 뗀다). 틀리면 빈 글 */
+export function jiraBase(s: string): string {
+  const t = s.trim();
+  if (!t) return '';
+  try {
+    const u = new URL(/^https?:\/\//i.test(t) ? t : `https://${t}`);
+    if (!/^https?:$/.test(u.protocol) || !(u.hostname.includes('.') || u.hostname === 'localhost')) return '';
+    // 데이터 센터는 경로 아래에 둘 때가 있다 (https://host/jira) — 경로는 두고 끝의 / 만 뗀다
+    return u.origin + u.pathname.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+/** 그 사이트의 매핑 — 다 채워졌을 때만 (주소 · 프로젝트 · 유형) */
+export const mapReady = (m: JiraMap | undefined): m is JiraMap => !!m && !!jiraBase(m.base) && !!m.project.trim() && !!m.type;
+/** 동기화가 막혔을 때 패널에 한 줄 — chrome.storage.session jiraErr[site] */
+export interface JiraErr {
+  text: string;
+  /** 로그인이 필요하면 Jira 주소 — "Jira Login" 단추 */
+  login?: string;
 }
 
 /** chrome.storage.local 에 두는 것 */

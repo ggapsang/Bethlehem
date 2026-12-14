@@ -33,6 +33,15 @@ const input = (author?: string): LinkInput => ({
   assert.deepEqual(dd.screens[0].annotations[0]?.done, { by: '', at: t });
 }
 
+// Jira — 이슈 키 · 주소 · 사이트 · 보낸 시각 · 상태만 문서로 (확장의 동기화 표시는 걷는다), 답글의 Jira 댓글 id 는 그대로
+{
+  const jc = { ...c('j', ''), jira: { key: 'QA-7', url: 'https://example.atlassian.net/browse/QA-7', site: 'https://example.com', sentAt: t, status: '완료', att: ['x'], wantDone: true } as LinkComment['jira'], replies: [{ id: 'r1', author: '김', at: t, body: '댓글', jira: '1001' }] };
+  const dj = parseManna(serializeManna(buildLinkDoc({ ...input(), comments: [jc] }, t), new Map(), { js: '', css: '' })).doc;
+  const a = dj.screens[0].annotations[0];
+  assert.deepEqual(a?.jira, { key: 'QA-7', url: 'https://example.atlassian.net/browse/QA-7', site: 'https://example.com', sentAt: t, status: '완료' });
+  assert.equal(a?.replies[0]?.jira, '1001');
+}
+
 const roundTrip = (i: LinkInput) => parseManna(serializeManna(buildLinkDoc(i, t), new Map(), { js: '', css: '' })).doc;
 
 // 작성자 채움 — 쓴 사람이 빈 Comment 와 변경 내역에

@@ -15,6 +15,7 @@ import { commentsOfSite, getBlob } from './db';
 import { exportLink, fileNameFor, lastVersion, recordVersion, versionOr } from './export';
 import { forgetHandle, getHandle, pickFile, picker, setHandle, writable, writeFile, type FileHandle } from './files';
 import { foldedOf, setFolded } from './fold';
+import { cardButtons, closePop, groupButton, initJira, keyChip, loadJira, maybeSync, reanchorPop } from './jira-ui';
 import { foldMemos, memosOf, mountMemos } from './memos';
 import { arrange, layoutOf, orderOf, sameItem, setLayout, sortBy, type Item } from './order';
 import { CHECK_OFF, CHECK_ON, groupPath, originOf, pageKey, sameSite, subtree, setShowDone, settings, showDoneOf, shortUrl, type ExtComment, type Group, type RecDisplay, type RecState, type Settings, type ToContent, type ToWorker } from './shared';
@@ -33,6 +34,8 @@ let page = '';
 let here = '';
 let s: Settings = { sites: [], groups: [], sig: '' };
 let editing: string | null = null; // 편집 중인 Comment 카드
+/** 답글을 쓰는 중인 Comment 카드 */
+let replying: string | null = null;
 /** 이름을 받는 중 — null: 맨 위에 새 그룹, 그룹 id: 그 안에 새 그룹 */
 let naming: string | null | undefined;
 let renaming: string | null = null;
@@ -103,6 +106,7 @@ async function render(): Promise<void> {
   const my = ++seq;
   [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   s = await settings();
+  await loadJira();
   const url = tab?.url ?? '';
   const web = isWeb(url);
   const next = web ? originOf(url) : '';
@@ -110,10 +114,12 @@ async function render(): Promise<void> {
   if (next !== page) {
     // 다른 링크 — 그 링크에 걸린 입력은 접는다
     editing = null;
+    replying = null;
     naming = undefined;
     renaming = null;
     moveAfter = null;
     closeGroupMenu();
+    closePop();
     $('c-form').hidden = true;
     closeSave();
   }
@@ -194,6 +200,8 @@ async function render(): Promise<void> {
   if (my !== seq) return;
   $('list').replaceChildren(...out);
   reanchorGroupMenu();
+  reanchorPop();
+  maybeSync();
   // 이번에 쓰지 않은 그림 · 영상은 놓는다
   for (const [k, v] of media) {
     if (used.has(k)) continue;
@@ -258,7 +266,7 @@ async function groupBox(g: Group, n: number, inner: HTMLElement[]): Promise<HTML
   head.append(tog);
   if (renaming === g.id) head.append(nameInput(g.name, (name) => send({ t: 'renameGroup', id: g.id, name })));
   else head.append(el('span', 'name', g.name), el('span', 'count', String(n)));
-  head.append(el('span', 'grow'), add, del);
+  head.append(el('span', 'grow'), groupButton(g), add, del);
   const body = el('div', 'group-body');
   body.append(...inner);
   box.append(head, body);
@@ -318,8 +326,9 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
     e.stopPropagation();
     void send({ t: 'done', id: c.id, on: !c.done });
   };
-  // 완료 체크는 머리 오른쪽 끝
-  head.append(fold, el('span', `title${c.title ? '' : ' is-body'}`, label), el('span', 'grow'), check);
+  // 완료 체크는 머리 오른쪽 끝. 접은 카드는 보낸 이슈 키를 제목 옆에
+  const chip = isFolded ? keyChip(c) : null;
+  head.append(fold, el('span', `title${c.title ? '' : ' is-body'}`, label), ...(chip ? [chip] : []), el('span', 'grow'), check);
   cardEl.append(head);
   if (editing === c.id) {
     const title = el('input', 'field');
@@ -375,8 +384,49 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
     if (!v) continue;
     cardEl.append(v, el('div', 'meta', `${(clip.ms / 1000).toFixed(1)}초 · ${clip.w}×${clip.h}`));
   }
+  // 답글 — 보낸 Comment 면 Jira 댓글과 오간다
+  if (c.replies.length) {
+    const rs = el('div', 'replies');
+    for (const r of c.replies) {
+      const it = el('div', 'reply');
+      const m = el('div', 'meta', [r.author, when(r.at)].filter(Boolean).join(' · '));
+      if (r.jira) m.append(el('span', 'r-jira', 'Jira'));
+      it.append(m, el('div', 'body', r.body));
+      rs.append(it);
+    }
+    cardEl.append(rs);
+  }
+  if (replying === c.id) {
+    const box = el('div', 'reply-in');
+    const ta = el('textarea', 'field');
+    ta.rows = 2;
+    ta.placeholder = c.jira ? `답글 — Jira ${c.jira.key} 에 댓글로도` : '답글';
+    const bar = el('div', 'acts');
+    const no = el('button', 'btn small', '취소');
+    no.type = 'button';
+    const ok = el('button', 'btn small primary', '답글');
+    ok.type = 'button';
+    bar.append(el('span', 'grow'), no, ok);
+    box.append(ta, bar);
+    cardEl.append(box);
+    no.onclick = () => ((replying = null), void render());
+    const post = async () => {
+      if (!ta.value.trim()) return ta.focus();
+      await send({ t: 'reply', id: c.id, body: ta.value, author: s.sig });
+      replying = null;
+      await render();
+    };
+    ok.onclick = post;
+    ta.onkeydown = (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void post();
+      if (e.key === 'Escape') no.click();
+    };
+    queueMicrotask(() => ta.focus());
+  }
   const acts = el('div', 'acts');
   const edit = iconButton('btn ico edit-ico', '편집', PENCIL);
+  const reply = iconButton('btn ico reply-ico', '답글', BUBBLE);
   const cur = c.group && groups.some((g) => g.id === c.group) ? c.group : '';
   const move = el('button', `btn grp-pick${cur ? '' : ' none'}`);
   move.type = 'button';
@@ -388,9 +438,10 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
   move.innerHTML = FOLDER14 + CARET;
   move.insertBefore(el('span', 'gp-n', cur ? (groups.find((g) => g.id === cur)?.name ?? '') : '그룹 없음'), move.lastChild);
   const del = iconButton('btn ico del-ico', '지우기', TRASH);
-  acts.append(edit, move, del);
+  acts.append(edit, reply, move, ...cardButtons(c, n), del);
   cardEl.append(acts);
   edit.onclick = () => ((editing = c.id), void render());
+  reply.onclick = () => ((replying = replying === c.id ? null : c.id), void render());
   move.onclick = (e) => {
     e.stopPropagation();
     if (menu?.card === c.id) return closeGroupMenu();
@@ -406,6 +457,7 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
 /* ── 카드의 아이콘 단추 · 그룹 고르기 메뉴 ─────────────────────────── */
 const svg = (size: number, body: string) => `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 const PENCIL = svg(16, '<path d="M10.5 2.5l3 3L6 13H3v-3z"/><path d="M9 4l3 3"/>');
+const BUBBLE = svg(16, '<path d="M2.5 4a1.5 1.5 0 0 1 1.5-1.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H7l-3 2.5V11a1.5 1.5 0 0 1-1.5-1.5z"/><path d="M5.5 6.75h5"/>');
 const TRASH = svg(16, '<path d="M2.5 4h11"/><path d="M6 4V2.5h4V4"/><path d="M4 4l.7 9.5h6.6L12 4"/><path d="M6.7 6.5v4.5M9.3 6.5v4.5"/>');
 const FOLDER = '<path d="M1.75 4.25v8.5h12.5v-7H8L6.5 4.25z"/>';
 const FOLDER14 = svg(14, FOLDER);
@@ -1044,6 +1096,9 @@ $('theme').onclick = () => {
 chrome.storage.onChanged.addListener((ch, area) => {
   if (area === 'local' && ch.theme) setTheme(themeOf(ch.theme.newValue));
 });
+
+/* ── Jira — 설정 창 · 보내기 · 동기화 (jira-ui.ts) ─────────────────── */
+initJira({ send, say, render, site: () => page, groups: groupsHere, comments: () => (page ? commentsOfSite(page) : Promise.resolve([])) });
 
 void send<RecState>({ t: 'recState' }).then(showRec);
 void render();
