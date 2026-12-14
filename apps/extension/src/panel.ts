@@ -251,7 +251,11 @@ async function groupBox(g: Group, n: number, inner: HTMLElement[]): Promise<HTML
   add.title = '안에 그룹 추가';
   const del = el('button', 'btn icon del', '×');
   del.title = '그룹 지우기';
-  head.append(el('span', 'caret', closed.has(g.id) ? '▸' : '▾'));
+  // 접기 — 연초록 칸 안의 쉐브론(펼침 ⌄ · 접힘 ›). 머리 줄 어디를 눌러도 접고 편다 (칸을 눌러도 머리로 올라간다)
+  const isClosed = closed.has(g.id);
+  const tog = foldTag('', !isClosed);
+  tog.classList.add('sq');
+  head.append(tog);
   if (renaming === g.id) head.append(nameInput(g.name, (name) => send({ t: 'renameGroup', id: g.id, name })));
   else head.append(el('span', 'name', g.name), el('span', 'count', String(n)));
   head.append(el('span', 'grow'), add, del);
@@ -294,8 +298,8 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
   cardEl.classList.toggle('is-folded', isFolded);
   cardEl.classList.toggle('is-done', !!c.done);
   const head = el('div', 'card-head');
-  const fold = el('button', 'btn icon fold', isFolded ? '▸' : '▾');
-  fold.title = isFolded ? '펴기' : '접기';
+  // 번호 태그 — 쉐브론 + 번호. 누르면 접고 편다 (머리 줄의 나머지는 페이지에서 그 Comment 를 연다)
+  const fold = foldTag(String(n), !isFolded);
   fold.onclick = async (e) => {
     e.stopPropagation();
     await setFolded(page, [c.id], !isFolded);
@@ -314,7 +318,8 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
     e.stopPropagation();
     void send({ t: 'done', id: c.id, on: !c.done });
   };
-  head.append(fold, check, el('span', 'no', String(n)), el('span', `title${c.title ? '' : ' is-body'}`, label));
+  // 완료 체크는 머리 오른쪽 끝
+  head.append(fold, el('span', `title${c.title ? '' : ' is-body'}`, label), el('span', 'grow'), check);
   cardEl.append(head);
   if (editing === c.id) {
     const title = el('input', 'field');
@@ -406,6 +411,21 @@ const FOLDER = '<path d="M1.75 4.25v8.5h12.5v-7H8L6.5 4.25z"/>';
 const FOLDER14 = svg(14, FOLDER);
 const CARET = '<svg class="gp-c" width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4 5 6.5 7.5 4"/></svg>';
 const TICK = '<svg class="gm-chk" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.2 5 8.5 9.5 3.5"/></svg>';
+/** 접기 태그 — 연초록 둥근 사각형 안에 쉐브론(펼침이면 아래 ⌄, 접힘이면 오른쪽 ›)과 번호. 번호가 없으면 쉐브론만(그룹 머리) */
+function chevron(): string {
+  return '<svg class="chev" width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 5.25L7 8.75l3.5-3.5"/></svg>';
+}
+function foldTag(no: string, open: boolean): HTMLButtonElement {
+  const b = el('button', `tagb${open ? '' : ' is-shut'}`);
+  b.type = 'button';
+  b.title = open ? '접기' : '펴기';
+  b.setAttribute('aria-expanded', String(open));
+  b.setAttribute('aria-label', no ? `${no}번 ${b.title}` : b.title);
+  b.innerHTML = chevron();
+  if (no) b.append(el('span', 'no', no));
+  return b;
+}
+
 function iconButton(cls: string, label: string, icon: string): HTMLButtonElement {
   const b = el('button', cls);
   b.type = 'button';

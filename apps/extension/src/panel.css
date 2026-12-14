@@ -1,13 +1,13 @@
 /* 사이드 패널 — 테라리움 styles.css 의 토큰. 패널 폭은 사용자가 끌어 바꾸므로 어느 폭에서도 줄이 넘치지 않게 */
 :root {
-  --accent: #F86517; --accent-hover: #F14D0D; --accent-soft: #FFF4EC; --bg: #FFFFFF; --bg-2: #F5F5F4; --text: #1C1917; --text-2: #57534E; --border: #E7E5E4; --danger: #dc2626;
+  --accent: #F86517; --accent-hover: #F14D0D; --accent-soft: #FFF4EC; --accent-ink: #C2410C; --bg: #FFFFFF; --bg-2: #F5F5F4; --text: #1C1917; --text-2: #57534E; --border: #E7E5E4; --danger: #dc2626;
   /* 모서리 — 한 단계만: 단추 · 입력 · 카드 · 묶음 6px(메모 카드와 같다), 안쪽 조각(그림 · 영상) 4px, 동그란 것 999px */
   --r: 6px; --r-in: 4px; --r-round: 999px;
   --font: "Pretendard Variable", Pretendard, "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #1C1917; --bg-2: #292524; --text: #FAFAF9; --text-2: #A8A29E; --border: #44403C; --accent-soft: #3a2418; }
+  :root { --bg: #1C1917; --bg-2: #292524; --text: #FAFAF9; --text-2: #A8A29E; --border: #44403C; --accent-soft: #3a2418; --accent-ink: #FB8A4C; }
 }
 * { box-sizing: border-box; min-width: 0; }
 /* 스크롤 막대 — 윈도우의 15px 고전 막대가 오른쪽만 먹어 내용이 왼쪽으로 쏠려 보였다.
@@ -61,7 +61,6 @@ input[type="checkbox"] { accent-color: var(--accent); }
 main { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 12px; }
 .group { border: 1px solid var(--border); border-radius: var(--r); }
 .group-head { display: flex; align-items: center; gap: 4px; padding: 4px 6px; cursor: pointer; user-select: none; }
-.group-head .caret { width: 14px; color: var(--text-2); flex: none; }
 .group-head .name { font-weight: 700; font-size: 12px; word-break: break-word; }
 .group-head .count { color: var(--text-2); font-size: 11px; }
 .group-body { display: flex; flex-direction: column; gap: 8px; padding: 0 8px 8px; }
@@ -69,12 +68,19 @@ main { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 12px; 
 .name-in { padding: 2px 6px; font-size: 12px; }
 .card { border: 1px solid var(--border); border-radius: var(--r); padding: 10px; display: flex; flex-direction: column; gap: 6px; background: var(--bg); }
 .card-head { display: flex; gap: 6px; align-items: baseline; }
-.card-head .fold { flex: none; padding: 0 2px; font-size: 11px; line-height: 18px; }
 .card.is-folded { padding: 6px 10px; }
 .card.is-folded .card-head { align-items: center; }
 .card.is-folded .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .title.is-body { font-weight: 400; color: var(--text-2); }
-.no { display: inline-flex; min-width: 22px; height: 22px; padding: 0 6px; border-radius: var(--r-round); align-items: center; justify-content: center; background: var(--text); color: var(--bg); font-weight: 700; font-size: 12px; flex: none; }
+/* 번호 태그 — 연한 강조색 바탕의 둥근 사각형 안에 쉐브론 + 번호. 누르면 접고 편다. 접히면 쉐브론이 오른쪽(›)을 가리킨다.
+   그룹 머리는 같은 칸에 쉐브론만(.sq) */
+.tagb { flex: none; align-self: center; display: inline-flex; align-items: center; gap: 2px; height: 20px; padding: 0 6px 0 3px; border: 0; border-radius: var(--r-in); background: var(--accent-soft); color: var(--accent-ink); font: 700 12px/1 var(--font); cursor: pointer; }
+.tagb:hover { background: color-mix(in srgb, var(--accent) 14%, var(--accent-soft)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent); }
+.tagb:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tagb.sq { width: 20px; padding: 0; justify-content: center; }
+.tagb .chev { display: block; flex: none; transition: transform .15s; }
+.tagb.is-shut .chev { transform: rotate(-90deg); }
+.tagb .no { min-width: 10px; text-align: center; }
 .title { font-weight: 700; word-break: break-word; }
 .meta { color: var(--text-2); font-size: 12px; }
 .body { white-space: pre-wrap; word-break: break-word; }
@@ -156,7 +162,7 @@ video { display: block; width: 100%; border-radius: var(--r-in); background: #00
 :root[data-theme='terrarium'] {
   color-scheme: light;
   --bg: #EEF2EA; --bg-2: #E1E7DA; --card: #FFFFFF; --text: #1F2A1C; --text-2: #5E6B57; --border: rgba(20, 32, 26, .10);
-  --accent: #3F7D2B; --accent-hover: #356A24; --accent-soft: #E1E7DA; --danger: #9A4B3A; --field: #FFFFFF;
+  --accent: #3F7D2B; --accent-hover: #356A24; --accent-soft: #E1E7DA; --accent-ink: #3F7D2B; --danger: #9A4B3A; --field: #FFFFFF;
 }
 :root[data-theme='terrarium'] body { padding-bottom: 8px; }
 :root[data-theme='terrarium'] body::after { content: ''; position: fixed; left: 0; right: 0; bottom: 0; height: 8px; background: #3A2E26; pointer-events: none; }
@@ -175,5 +181,4 @@ video { display: block; width: 100%; border-radius: var(--r-in); background: #00
 :root[data-theme='terrarium'] .link { border-width: 1px; }
 :root[data-theme='terrarium'] .ask { background: var(--card); border-color: var(--accent); }
 :root[data-theme='terrarium'] .card { background: var(--card); }
-:root[data-theme='terrarium'] .no { background: var(--accent); color: #F4F8F0; }
 :root[data-theme='terrarium'] .editor.inline { background: var(--card); }

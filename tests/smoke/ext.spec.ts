@@ -495,13 +495,45 @@ export const extSpecs: Spec[] = [
       await panel.click(`.group[data-id="${g1.id}"] > .group-head .name`);
       check('그룹 접기', !!(await until(() => panel.$(`.group.is-closed[data-id="${g1.id}"]`), 3000)));
       await panel.click(`.group[data-id="${g1.id}"] > .group-head .name`);
+      // 그룹 머리 — ▾ 글자 대신 연초록 칸 안의 쉐브론. 칸을 눌러도 접고 편다 (aria-expanded · 접기/펴기)
+      {
+        const gt = `.group[data-id="${g1.id}"] > .group-head > .tagb.sq`;
+        const gInfo = () => panel.$eval(gt, (b) => `${b.getAttribute('aria-expanded')}:${(b as HTMLElement).title}:${!!b.querySelector('svg.chev')}:${b.closest('.group')!.classList.contains('is-closed')}`);
+        // 바로 앞 .name 두 번 누르기가 더블클릭(이름 바꾸기)으로 읽히면 접힌 채 남는다 — 펴 둔 상태에서 시작
+        await panel.waitForTimeout(600);
+        if ((await gInfo().catch(() => '')).endsWith(':true')) await panel.click(gt);
+        const g0 = await until(async () => { const v = (await panel.$(gt)) ? await gInfo() : null; return v?.endsWith(':false') ? v : null; }, 3000);
+        check('그룹 머리 — 쉐브론 칸(글자 ▾ 없음)', g0 === 'true:접기:true:false' && !(await panel.$('.group-head .caret')) && !(await panel.evaluate(() => [...document.querySelectorAll('.group-head')].some((h) => /[▾▸]/.test(h.textContent ?? '')))), `${g0}`);
+        await panel.click(gt);
+        check('그룹 쉐브론 — 누르면 접힌다', !!(await until(async () => (await gInfo()) === 'false:펴기:true:true', 3000)), await gInfo());
+        await panel.click(gt);
+        check('그룹 쉐브론 — 다시 누르면 펴진다', !!(await until(async () => (await gInfo()) === 'true:접기:true:false', 3000)), await gInfo());
+      }
 
       // 접기 — 카드 하나, 메모 칸, 모두 접기 · 펴기. 링크마다 기억한다
       const wsel = `.card[data-id="${whole?.id}"]`;
-      await panel.click(`${wsel} .fold`);
-      check('카드 접기 — 한 줄(제목만)', !!(await until(() => panel.$(`${wsel}.is-folded`), 3000)) && !(await panel.$(`${wsel} .acts`)) && (await panel.textContent(`${wsel} .title`)) === '화면 전체');
-      await panel.click(`${wsel} .fold`);
-      check('카드 펴기', !!(await until(() => panel.$(`${wsel}:not(.is-folded) .acts`), 3000)));
+      // 카드 머리 — [쉐브론 + 번호 태그] 제목 … 완료 체크(오른쪽 끝). 따로 있던 접기 단추 · 번호 원은 없다
+      const headInfo = () => panel.$eval(`${wsel} > .card-head`, (h) => {
+        const kids = [...h.children].map((k) => k.className.split(' ')[0]);
+        const t = h.querySelector('.tagb')!;
+        const ck = h.querySelector('.done-check')!.getBoundingClientRect();
+        const hr = h.getBoundingClientRect();
+        return { kids: kids.join(','), exp: t.getAttribute('aria-expanded'), title: (t as HTMLElement).title, no: t.querySelector('.no')?.textContent, chev: !!t.querySelector('svg.chev'), right: Math.round(hr.right - ck.right), old: !!h.querySelector('.fold') };
+      });
+      const h0 = await headInfo();
+      check('카드 머리 — 번호 태그(쉐브론 + 번호) · 제목 · 완료 체크는 오른쪽 끝', h0.kids === 'tagb,title,grow,btn' && h0.exp === 'true' && h0.title === '접기' && !!h0.no && h0.chev && h0.right <= 1 && !h0.old, JSON.stringify(h0));
+      await panel.click(`${wsel} .tagb`);
+      check('카드 접기 — 번호 태그를 누르면 한 줄(제목만)', !!(await until(() => panel.$(`${wsel}.is-folded`), 3000)) && !(await panel.$(`${wsel} .acts`)) && (await panel.textContent(`${wsel} .title`)) === '화면 전체');
+      const h1 = await headInfo();
+      check('접힌 태그 — aria-expanded=false · 펴기 · 번호 그대로', h1.exp === 'false' && h1.title === '펴기' && h1.no === h0.no && (await panel.$(`${wsel} .tagb.is-shut`)) !== null, JSON.stringify(h1));
+      check('접은 것 — 사이트에 저장된다', !!(await until(async () => Object.values(((await e.sw.evaluate(() => chrome.storage.local.get('folded'))).folded ?? {}) as Record<string, string[]>).flat().includes(whole!.id), 3000)));
+      await panel.click(`${wsel} .tagb`);
+      check('카드 펴기 — 번호 태그를 다시 누르면', !!(await until(() => panel.$(`${wsel}:not(.is-folded) .acts`), 3000)));
+      // 머리 줄의 나머지(제목)를 누르면 지금처럼 페이지에서 그 Comment 를 연다 — 접히지 않는다
+      await panel.click(`${wsel} > .card-head .title`);
+      check('카드 머리(제목) 누르기 — 페이지에서 그 Comment 를 연다 · 접지 않는다', !!(await until(async () => (await state(e, id))?.pop, 3000)) && !(await panel.$(`${wsel}.is-folded`)));
+      await page.keyboard.press('Escape');
+      await page.bringToFront();
       await panel.click('.memo-add');
       await until(() => panel.$('.memo-editor'), 3000);
       await panel.click('.memo-fold');

@@ -294,7 +294,8 @@ async function view(c: ExtComment, n: number): Promise<void> {
     if (!c.done && !showDone) closePop();
     else select(c.id);
   };
-  head.append(check, el('span', '', `#${n}`), el('span', 'grow'), edit, del, x);
+  // 번호 태그는 왼쪽, 완료 체크는 오른쪽(닫기 앞) — 패널 카드 머리와 같은 차례
+  head.append(el('span', 'no-tag', String(n)), el('span', 'grow'), edit, del, check, x);
   const body = el('div', 'pop-body');
   if (c.title) body.append(el('h3', 'v-title', c.title));
   body.append(el('div', 'v-meta', [c.author, when(c.createdAt)].filter(Boolean).join(' · ')));
