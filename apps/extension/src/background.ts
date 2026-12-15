@@ -9,6 +9,7 @@ import { initSiteMenu } from './menu';
 import { takeChunks } from './recdb';
 import { allComments, commentsOf, commentsOfSite, deleteComment, getBlob, getComment, getNote, putBlob, putComment } from './db';
 import { originOf, pageKey, sameSite, settings, sha256, subtree, type Draft, type ExtComment, type Group, type RecDisplay, type RecState, type ToContent, type ToOffscreen, type ToWorker } from './shared';
+import { recordDone, recordRemove, undo } from './undo';
 
 const SCRIPT_ID = 'terrarium-sites';
 
@@ -396,6 +397,7 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
     }
     case 'remove': {
       const c = await getComment(m.id);
+      if (c) await recordRemove(c); // 되돌리기 (undo.ts)
       await deleteComment(m.id);
       if (c) broadcast({ t: 'changed', page: c.page });
       return true;
@@ -439,11 +441,15 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
       if (done) next.done = done;
       else delete next.done;
       await putComment(next);
+      if (!m.replay) await recordDone(c); // 되돌리기 (undo.ts) — 되돌린 것은 다시 쌓지 않는다
       broadcast({ t: 'changed', page: c.page });
       // 보낸 Comment — Jira 상태도 (기다리지 않는다: 막혀도 완료는 그대로, 다음 동기화 때 다시)
       if (next.jira) void pushDone(next.id);
       return next;
     }
+    case 'undo':
+      // 되돌리기 — 완료는 보통 완료 바꾸기와 같은 길로 (기록 · Jira 상태 전환)
+      return undo(m.site, { setDone: (id, on) => handle({ t: 'done', id, on, replay: true }, sender), changed: (page) => broadcast({ t: 'changed', page }) });
     case 'move': {
       const c = await getComment(m.id);
       if (!c) return null;

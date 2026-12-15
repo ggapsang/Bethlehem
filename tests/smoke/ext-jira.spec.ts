@@ -232,6 +232,13 @@ export const extJiraSpecs: Spec[] = [
       await panel.click(`${card(c1.id)} .done-check`);
       check('완료 풀기 → Jira 상태가 해야 할 일로', !!(await until(async () => (await issue(key1))?.status === '해야 할 일', 6000)), (await issue(key1))?.status);
       await until(async () => (await getC(e, c1.id))?.jira?.wantDone === undefined && (await getC(e, c1.id))?.jira?.status === '해야 할 일', 4000);
+      // 완료 → Ctrl+Z(패널) — 되돌리기도 완료 바꾸기와 같은 길: Jira 상태가 다시 해야 할 일로 (undo.ts)
+      await panel.click(`${card(c1.id)} .done-check`);
+      await until(async () => (await issue(key1))?.status === '완료' && (await getC(e, c1.id))?.jira?.wantDone === undefined, 6000);
+      await panel.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await panel.keyboard.press('Control+z');
+      check('완료 → Ctrl+Z — 완료가 풀리고 Jira 상태도 해야 할 일로', !!(await until(async () => ((await issue(key1))?.status === '해야 할 일' && !(await getC(e, c1.id))?.done ? true : null), 6000)), (await issue(key1))?.status);
+      await until(async () => (await getC(e, c1.id))?.jira?.wantDone === undefined && (await getC(e, c1.id))?.jira?.status === '해야 할 일', 4000);
       // Jira 에서 완료로 → 동기화 → 완료
       await setMock({ status: { key: key1, name: '완료' } });
       await syncPanel();

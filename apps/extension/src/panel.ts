@@ -18,6 +18,7 @@ import { foldedOf, setFolded } from './fold';
 import { cardButtons, closePop, groupButton, initJira, keyChip, loadJira, maybeSync, reanchorPop } from './jira-ui';
 import { foldMemos, memosOf, mountMemos } from './memos';
 import { arrange, layoutOf, orderOf, sameItem, setLayout, sortBy, type Item } from './order';
+import { initUndo } from './undo-key';
 import { CHECK_OFF, CHECK_ON, groupPath, originOf, pageKey, sameSite, subtree, setShowDone, settings, showDoneOf, shortUrl, type ExtComment, type Group, type RecDisplay, type RecState, type Settings, type ToContent, type ToWorker } from './shared';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -983,6 +984,9 @@ addEventListener('keydown', (e) => {
   e.preventDefault();
   if (!saveBtn.disabled) void saveLink(e.shiftKey);
 });
+
+// Ctrl+Z 되돌리기 — 지운 Comment · 바꾼 완료 (undo-key.ts)
+initUndo({ send, say, site: () => page });
 
 /** 저장한 파일 — 사이트 열쇠, 없으면 지금 링크로 예전에 고른 것 */
 const handleOf = async (site: string): Promise<FileHandle | null> => (await getHandle(site)) ?? (here ? await getHandle(here) : null);
