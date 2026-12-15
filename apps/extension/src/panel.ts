@@ -15,7 +15,7 @@ import { commentsOfSite, getBlob } from './db';
 import { exportLink, fileNameFor, lastVersion, recordVersion, versionOr } from './export';
 import { forgetHandle, getHandle, pickFile, picker, setHandle, writable, writeFile, type FileHandle } from './files';
 import { foldedOf, setFolded } from './fold';
-import { cardButtons, closePop, groupButton, initJira, keyChip, loadJira, maybeSync, reanchorPop } from './jira-ui';
+import { cardButtons, closePop, groupButton, initJira, keyChip, loadJira, maybeSync, reanchorPop, sendMany, type BatchHooks } from './jira-ui';
 import { foldMemos, memosOf, mountMemos } from './memos';
 import { arrange, layoutOf, orderOf, sameItem, setLayout, sortBy, type Item } from './order';
 import { CHECK_OFF, CHECK_ON, groupPath, originOf, pageKey, sameSite, subtree, setShowDone, settings, showDoneOf, shortUrl, type ExtComment, type Group, type RecDisplay, type RecState, type Settings, type ToContent, type ToWorker } from './shared';
@@ -50,6 +50,20 @@ let drag: Item | null = null;
 /** 완료한 Comment 도 보일지 — 이 링크 */
 let showDone = false;
 const closed = new Set<string>(JSON.parse(localStorage.getItem('closed') ?? '[]') as string[]);
+/* 여러 개 선택 — 패널에만 (저장하지 않는다) */
+let selecting = false;
+/** 고른 Comment (안 보낸 것만) */
+const picked = new Set<string>();
+/** Shift 범위의 시작 — 마지막으로 누른 카드 */
+let anchor: string | null = null;
+/** 보내기 상태 줄 — 대기중 · 성공 · 실패 : 이유. 선택을 닫으면 걷는다 */
+const sendState = new Map<string, { k: 'wait' | 'ok' | 'err'; text: string }>();
+/** 보내는 중 — 끝낸 수 / 전체 */
+let batch: { done: number; n: number } | null = null;
+/** 보이는 차례(접은 그룹 · 숨긴 완료는 빼고) · 전체 차례 · 보낸 것 */
+let shownOrder: string[] = [];
+let fullOrder: string[] = [];
+const sentIds = new Set<string>();
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
@@ -118,6 +132,8 @@ async function render(): Promise<void> {
     naming = undefined;
     renaming = null;
     moveAfter = null;
+    if (!batch) endSelect();
+    anchor = null;
     closeGroupMenu();
     closePop();
     $('c-form').hidden = true;
@@ -174,6 +190,23 @@ async function render(): Promise<void> {
   const byC = new Map(visible.map((c) => [c.id, c]));
   const byG = new Map(groups.map((g) => [g.id, g]));
   const count = (id: string): number => visible.filter((c) => homeOf.get(c.id) === id).length + groups.filter((g) => upOf(g) === id).reduce((n, g) => n + count(g.id), 0);
+  // 여러 개 선택 — 카드 차례(Shift 범위는 보이는 것만), 보낸 것 · 없어진 것은 고른 데서 뺀다
+  const walk = (key: string, out: string[], all: boolean): string[] => {
+    for (const it of layout.get(key) ?? []) {
+      if (it.k === 'c') {
+        if (byC.has(it.id)) out.push(it.id);
+      } else if (byG.has(it.id) && (all || !closed.has(it.id))) walk(it.id, out, all);
+    }
+    return out;
+  };
+  shownOrder = walk('', [], false);
+  fullOrder = walk('', [], true);
+  sentIds.clear();
+  for (const c of list) if (c.jira) sentIds.add(c.id);
+  const ids = new Set(list.map((c) => c.id));
+  for (const id of picked) if (!ids.has(id) || sentIds.has(id)) picked.delete(id);
+  $('list').classList.toggle('selecting', selecting);
+  showSelect();
 
   const tree = async (parent: string | undefined): Promise<HTMLElement[]> => {
     const out: HTMLElement[] = [];
@@ -328,8 +361,17 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
   };
   // 완료 체크는 머리 오른쪽 끝. 접은 카드는 보낸 이슈 키를 제목 옆에
   const chip = isFolded ? keyChip(c) : null;
-  head.append(fold, el('span', `title${c.title ? '' : ' is-body'}`, label), ...(chip ? [chip] : []), el('span', 'grow'), check);
+  // 여러 개 선택 — 맨 왼쪽 네모 체크 (보낸 것은 꺼 둔다)
+  const box = selecting ? selBox(c, n) : null;
+  head.append(...(box ? [box] : []), fold, el('span', `title${c.title ? '' : ' is-body'}`, label), ...(chip ? [chip] : []), el('span', 'grow'), check);
   cardEl.append(head);
+  const st = selecting ? sendState.get(c.id) : undefined;
+  cardEl.classList.toggle('is-sel', selecting && picked.has(c.id));
+  cardEl.classList.toggle('is-fail', st?.k === 'err');
+  // Shift 를 누른 채 누르면 글이 골라지지 않게
+  head.addEventListener('mousedown', (e) => {
+    if (e.shiftKey) e.preventDefault();
+  });
   if (editing === c.id) {
     const title = el('input', 'field');
     title.placeholder = '제목';
@@ -359,10 +401,18 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
     return cardEl;
   }
   // 카드를 누르면 페이지에서 그 Comment 를 연다 (화면 전체 Comment 는 화면 가운데에)
+  // Shift+클릭은 여러 개 선택(꺼져 있으면 켜고) — 마지막으로 누른 카드부터 여기까지
   head.style.cursor = 'pointer';
-  head.onclick = () => void toTab({ t: 'select', id: c.id }).catch(() => {});
+  head.onclick = (e) => {
+    if (e.shiftKey) return shiftPick(c.id);
+    anchor = c.id;
+    void toTab({ t: 'select', id: c.id }).catch(() => {});
+  };
   draggableCard(cardEl, c.id);
-  if (isFolded) return cardEl;
+  if (isFolded) {
+    if (st) cardEl.append(statusLine(st));
+    return cardEl;
+  }
   // 다른 경로에 단 것 — 그 경로를 작게, 누르면 그 주소로
   if (c.page !== here) {
     const a = el('a', 'card-path', pathOf(c.page));
@@ -439,6 +489,7 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
   move.insertBefore(el('span', 'gp-n', cur ? (groups.find((g) => g.id === cur)?.name ?? '') : '그룹 없음'), move.lastChild);
   const del = iconButton('btn ico del-ico', '지우기', TRASH);
   acts.append(edit, reply, move, ...cardButtons(c, n), del);
+  if (st) cardEl.append(statusLine(st));
   cardEl.append(acts);
   edit.onclick = () => ((editing = c.id), void render());
   reply.onclick = () => ((replying = replying === c.id ? null : c.id), void render());
@@ -486,6 +537,115 @@ function iconButton(cls: string, label: string, icon: string): HTMLButtonElement
   b.innerHTML = icon;
   return b;
 }
+
+/* ── 여러 개 선택 → Jira로 보내기 ────────────────────────────────── */
+const SEL_TICK = '<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 5.2 4.1 7.2 8 3"/></svg>';
+const ST_WAIT = svg(14, '<circle cx="8" cy="8" r="6.25"/><path d="M8 4.75V8l2.25 1.5"/>');
+const ST_OK = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="M5 8.2l2 2 4-4.2" stroke="#fff" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const ST_ERR = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="M8 4.5v4.25" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/><circle cx="8" cy="11.4" r="1.05" fill="#fff"/></svg>';
+
+function selBox(c: ExtComment, n: number): HTMLButtonElement {
+  const b = el('button', `sel${c.jira ? ' is-sent' : ''}`);
+  b.type = 'button';
+  b.setAttribute('role', 'checkbox');
+  const on = !c.jira && picked.has(c.id);
+  b.setAttribute('aria-checked', String(on));
+  if (on) b.innerHTML = SEL_TICK;
+  if (c.jira) {
+    b.disabled = true;
+    b.title = `이미 Jira로 보냄 · ${c.jira.key}`;
+    b.setAttribute('aria-label', `${n}번 · 이미 Jira로 보냄`);
+  } else {
+    b.disabled = !!batch;
+    b.setAttribute('aria-label', `${n}번 선택`);
+  }
+  b.addEventListener('mousedown', (e) => {
+    if (e.shiftKey) e.preventDefault();
+  });
+  b.onclick = (e) => {
+    e.stopPropagation();
+    if (b.disabled) return;
+    if (e.shiftKey && anchor && anchor !== c.id && shownOrder.includes(anchor)) pickRange(anchor, c.id);
+    else if (picked.has(c.id)) picked.delete(c.id);
+    else picked.add(c.id);
+    anchor = c.id;
+    void render();
+  };
+  return b;
+}
+function statusLine(st: { k: 'wait' | 'ok' | 'err'; text: string }): HTMLElement {
+  const d = el('div', `sst ${st.k}`);
+  d.setAttribute('role', 'status');
+  d.innerHTML = st.k === 'wait' ? ST_WAIT : st.k === 'ok' ? ST_OK : ST_ERR;
+  d.append(el('span', '', st.text));
+  return d;
+}
+/** a 부터 b 까지(보이는 차례, 그룹을 넘어) — 보낸 것은 건너뛴다 */
+function pickRange(a: string, b: string): void {
+  let i = shownOrder.indexOf(a);
+  let j = shownOrder.indexOf(b);
+  if (i < 0 || j < 0) return;
+  if (i > j) [i, j] = [j, i];
+  for (const id of shownOrder.slice(i, j + 1)) if (!sentIds.has(id)) picked.add(id);
+}
+/** 카드 머리 Shift+클릭 — 선택이 꺼져 있으면 켠다. 앞서 누른 카드가 있으면 거기서부터, 없으면 이 카드만 */
+function shiftPick(id: string): void {
+  if (batch) return;
+  selecting = true;
+  if (anchor && anchor !== id && shownOrder.includes(anchor)) pickRange(anchor, id);
+  else if (!sentIds.has(id)) picked.add(id);
+  anchor = id;
+  void render();
+}
+function endSelect(): void {
+  selecting = false;
+  picked.clear();
+  sendState.clear();
+}
+/** 툴바 — 여러 개 선택(켜면 초록) · ✈ Jira로 보내기(고른 수, 보내는 중이면 끝낸 수 / 전체) */
+function showSelect(): void {
+  const t = $<HTMLButtonElement>('sel-mode');
+  t.classList.toggle('is-on', selecting);
+  t.setAttribute('aria-pressed', String(selecting));
+  t.disabled = !!batch;
+  const go = $<HTMLButtonElement>('sel-send');
+  go.hidden = !selecting;
+  const cnt = go.querySelector<HTMLElement>('.cnt')!;
+  const label = batch ? '보내는 중' : 'Jira로 보내기';
+  cnt.textContent = batch ? `${batch.done}/${batch.n}` : picked.size ? String(picked.size) : '';
+  cnt.hidden = !cnt.textContent;
+  go.disabled = !!batch || !picked.size;
+  go.title = label;
+  go.setAttribute('aria-label', batch ? `${label} ${batch.done}/${batch.n}` : picked.size ? `${label} · ${picked.size}개` : label);
+}
+$('sel-mode').onclick = () => {
+  if (batch) return;
+  if (selecting) endSelect();
+  else selecting = true;
+  void render();
+};
+const batchHooks: BatchHooks = {
+  start(ids) {
+    for (const id of ids) sendState.set(id, { k: 'wait', text: '대기중' });
+    batch = { done: 0, n: ids.length };
+    void render();
+  },
+  result(id, ok, text, done, n) {
+    sendState.set(id, ok ? { k: 'ok', text: text ? `성공 · ${text}` : '성공' } : { k: 'err', text: `실패 : ${text}` });
+    if (ok) picked.delete(id);
+    batch = { done, n };
+    void render();
+  },
+  end() {
+    batch = null;
+  },
+};
+$('sel-send').onclick = () => {
+  if (batch || !picked.size) return;
+  // 패널 차례대로 — 안 보이는 것(접은 그룹 · 숨긴 완료)도 고른 것이면
+  const ids = [...fullOrder.filter((id) => picked.has(id)), ...[...picked].filter((id) => !fullOrder.includes(id))].filter((id) => !sentIds.has(id));
+  sendMany(ids, batchHooks);
+};
 
 /** 열린 그룹 메뉴 — body 에 붙인 fixed 상자(패널 · .link 의 overflow 에 잘리지 않게). 다시 그려도 같은 카드의 단추에 다시 붙는다 */
 let menu: { card: string; cur: string; node: HTMLElement; anchor: HTMLElement } | null = null;

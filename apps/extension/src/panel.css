@@ -286,3 +286,25 @@ video { display: block; width: 100%; border-radius: var(--r-in); background: #00
 .jira-line { display: flex; align-items: center; gap: 8px; margin: 6px 12px 0; padding: 5px 6px 5px 10px; border: 1px solid var(--danger); border-radius: var(--r); color: var(--danger); font-size: 12px; font-weight: 600; background: var(--card, var(--bg)); }
 .jl-text { flex: 1; min-width: 0; word-break: break-word; }
 .jira-line .btn { flex: none; }
+/* 여러 개 선택 — 그룹 줄 오른쪽 끝의 토글(켜면 초록) · ✈ Jira로 보내기(모서리에 고른 수 / 보내는 중 1/3), 카드 머리 맨 왼쪽 네모 체크, 고른 카드 연한 초록, 보내기 상태 줄 */
+.btn.sq.selm.is-on, :root[data-theme='terrarium'] .btn.sq.selm.is-on { background: var(--accent); border-color: var(--accent); color: #F4F8F0; }
+.btn.jsend { position: relative; overflow: visible; }
+.btn.sq.jsend svg { display: block; flex: none; width: 14px; height: 14px; }
+.btn.jsend:disabled { opacity: .55; }
+.btn.jsend .cnt { position: absolute; top: -6px; right: -6px; min-width: 15px; height: 15px; padding: 0 3px; box-sizing: border-box; border-radius: 8px; background: var(--card, var(--bg)); border: 1.5px solid var(--accent); color: var(--accent-ink); font: 700 9px/12px var(--font); text-align: center; white-space: nowrap; }
+.sel { flex: none; align-self: center; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0; border: 1.5px solid color-mix(in srgb, var(--text) 45%, transparent); border-radius: 3px; background: var(--card, var(--bg)); color: #F4F8F0; cursor: pointer; }
+.sel svg { display: block; }
+.sel:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.sel[aria-checked='true'] { background: var(--accent); border-color: var(--accent); }
+.sel:disabled { cursor: not-allowed; }
+.sel[aria-checked='true']:disabled { opacity: .5; }
+.sel.is-sent:disabled { background: var(--bg-2); border-color: color-mix(in srgb, var(--text) 16%, transparent); }
+.selecting .card .card-head { gap: 7px; }
+.card.is-sel, :root[data-theme='terrarium'] .card.is-sel { background: color-mix(in srgb, var(--accent) 6%, var(--card, var(--bg))); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.card.is-fail, :root[data-theme='terrarium'] .card.is-fail { border-color: color-mix(in srgb, var(--danger) 55%, transparent); }
+.sst { display: flex; align-items: center; gap: 5px; font: 600 12px/18px var(--font); }
+.sst svg { display: block; flex: none; }
+.sst span { min-width: 0; overflow-wrap: anywhere; }
+.sst.wait { color: var(--text-2); }
+.sst.ok { color: var(--accent-ink); }
+.sst.err { color: var(--danger); }

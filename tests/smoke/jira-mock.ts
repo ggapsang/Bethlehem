@@ -5,7 +5,8 @@
  *
  * 로그인 — GET /login 이 쿠키(mocksession)를 굽는다. 쿠키나 Authorization(Basic hong@example.com:tok · Bearer pat) 없이 /rest 는 401.
  * 쓰기(POST · PUT)에 Origin: chrome-extension://… 이 오면 403 "XSRF check failed" (진짜 Jira 처럼). X-Atlassian-Token: no-check 없는 첨부도 403.
- * 시험이 상태를 보고 바꾸는 곳 — GET /__mock/state · POST /__mock/set { status?: {key, name}, comment?: {key, author, body}, remove?: key, rejectParent?: bool, maxAttach?: n } */
+ * 시험이 상태를 보고 바꾸는 곳 — GET /__mock/state · POST /__mock/set { status?: {key, name}, comment?: {key, author, body}, remove?: key, rejectParent?: bool, maxAttach?: n,
+ *   denySummary?: 글 (그 글이 든 제목의 이슈 만들기는 403), createDelay?: ms (이슈 만들기를 늦춘다) } */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 
 export interface MockIssue {
@@ -25,7 +26,7 @@ export interface MockJira {
   server: Server;
   issues: Map<string, MockIssue>;
   log: { method: string; path: string; origin?: string; auth: 'cookie' | 'token' | 'none' }[];
-  flags: { rejectParent: boolean; maxAttach: number };
+  flags: { rejectParent: boolean; maxAttach: number; denySummary: string; createDelay: number };
   close(): Promise<void>;
 }
 
@@ -43,7 +44,7 @@ const TRANSITIONS = [
 export function startMockJira(mode: 'cloud' | 'dc', opts: { port?: number; host?: string } = {}): Promise<MockJira> {
   const issues = new Map<string, MockIssue>();
   const log: MockJira['log'] = [];
-  const flags = { rejectParent: false, maxAttach: 5 * 1024 * 1024 };
+  const flags = { rejectParent: false, maxAttach: 5 * 1024 * 1024, denySummary: '', createDelay: 0 };
   let seq = 100;
   let cseq = 1000;
   const v = mode === 'cloud' ? '3' : '2';
@@ -109,6 +110,8 @@ export function startMockJira(mode: 'cloud' | 'dc', opts: { port?: number; host?
       if (b.remove) issues.delete(b.remove);
       if (typeof b.rejectParent === 'boolean') flags.rejectParent = b.rejectParent;
       if (typeof b.maxAttach === 'number') flags.maxAttach = b.maxAttach;
+      if (typeof b.denySummary === 'string') flags.denySummary = b.denySummary;
+      if (typeof b.createDelay === 'number') flags.createDelay = b.createDelay;
       return send(res, 200, { ok: true });
     }
     if (path === '/login') {
@@ -153,6 +156,8 @@ export function startMockJira(mode: 'cloud' | 'dc', opts: { port?: number; host?
     if (rest === '/issue' && method === 'POST') {
       const b = JSON.parse((await read(req)).toString('utf8'));
       const f = b.fields ?? {};
+      if (flags.createDelay) await new Promise((ok) => setTimeout(ok, flags.createDelay));
+      if (flags.denySummary && String(f.summary ?? '').includes(flags.denySummary)) return send(res, 403, { errorMessages: ['You do not have permission to create issues in this project.'] });
       const p = projects.find((q) => q.key === f.project?.key);
       const errors: Record<string, string> = {};
       if (!p) errors.project = '프로젝트가 없습니다';

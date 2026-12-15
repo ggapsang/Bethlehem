@@ -136,8 +136,8 @@ interface RowState {
   types?: { id: string; name: string; level: number }[];
 }
 const rows = new Map<string, RowState>();
-/** 보내려다 연결이 없어 연 설정 — 그 Comment, 새로 만든 줄 */
-let pending: { id: string; no: number; site: string; created: boolean } | null = null;
+/** 보내려다 연결이 없어 연 설정 — 그 Comment(여러 개 선택이면 고른 것 모두), 새로 만든 줄 */
+let pending: { id: string; no: number; site: string; created: boolean; batch?: { ids: string[]; hooks: BatchHooks } } | null = null;
 let focusBase = false;
 const sheet = () => document.getElementById('jira-sheet')!;
 const scrim = () => document.getElementById('jira-scrim')!;
@@ -258,7 +258,7 @@ async function drawSheet(): Promise<void> {
   const body = el('div', 'sheet-body');
   if (pending) {
     const msg = el('div', 'sheet-msg');
-    msg.append(el('b', '', hostOf(pending.site)), document.createTextNode(` 은 Jira 연결이 없습니다. 아래 줄을 채우면 Comment ${pending.no} 을 이어서 보냅니다.`));
+    msg.append(el('b', '', hostOf(pending.site)), document.createTextNode(` 은 Jira 연결이 없습니다. 아래 줄을 채우면 ${pending.batch ? `고른 Comment ${pending.batch.ids.length}개를` : `Comment ${pending.no} 을`} 이어서 보냅니다.`));
     body.append(msg);
   }
   const lbl = el('div', 'sec-lbl', '사이트 → Jira 프로젝트');
@@ -295,6 +295,7 @@ async function drawSheet(): Promise<void> {
       const asked = askHost(mm.base);
       pending = null;
       closeSheet();
+      if (p.batch) return void runBatch(p.batch.ids, asked, p.batch.hooks);
       void asked.then(() => {
         const btn = document.querySelector<HTMLElement>(`.btn.jira[data-card="${CSS.escape(p.id)}"]`);
         void ctx.comments().then((list) => {
@@ -723,6 +724,86 @@ export async function openClicked(c: ExtComment): Promise<void> {
   }
   if (isErr(r) && !('url' in r)) return failLine(r);
   openTab((r as { url: string }).url);
+}
+
+/* ── 여러 개 선택 → 보내기 — 고른 Comment 를 하나씩 (카드의 ✈ 와 같은 길, 확인 창 없이) ── */
+export interface BatchHooks {
+  /** 보내기 시작 — 고른 것 모두 대기중 */
+  start(ids: string[]): void;
+  /** 하나 끝 — 성공이면 text 는 덧말(첨부를 못 올렸을 때), 실패면 짧은 이유 */
+  result(id: string, ok: boolean, text: string, done: number, total: number): void;
+  end(): void;
+}
+let batching = false;
+
+/** Jira 오류 한 줄 → 카드의 짧은 이유 (로그인 필요 · 권한 없음 · 용량 초과 …) */
+export function reasonOf(e: string): string {
+  if (/로그인/.test(e)) return '로그인 필요';
+  if (/XSRF/.test(e)) return 'XSRF 막힘';
+  if (/권한/.test(e)) return '권한 없음';
+  if (/너무 큽|너무 큼/.test(e)) return '용량 초과';
+  if (/연결하지 못했/.test(e)) return 'Jira 연결 안 됨';
+  if (/연결 없음/.test(e)) return 'Jira 연결 없음';
+  if (/보내는 중/.test(e)) return '보내는 중';
+  const http = /— HTTP (\d+)(?: · (.+))?$/.exec(e);
+  if (http) e = http[2] ? `HTTP ${http[1]} · ${http[2]}` : `HTTP ${http[1]}`;
+  else if (/^이슈 만들기 없음$/.test(e)) e = '프로젝트 없음';
+  return e.length > 40 ? `${e.slice(0, 39)}…` : e;
+}
+/** 올리지 못한 첨부 → 덧말 */
+const attNote = (failed: string[]) => (failed.every((f) => /너무 큼/.test(f)) ? '첨부 용량 초과' : `첨부 ${failed.length}개 못 올림`);
+
+/** 툴바의 ✈ — 누른 클릭 안에서. 연결이 없으면 카드의 ✈ 처럼 설정 창(저장하고 보내기로 이어서 모두) */
+export function sendMany(ids: string[], h: BatchHooks): void {
+  if (!ids.length || batching) return;
+  const site = ctx.site();
+  const m = mapOf(site);
+  if (!mapReady(m)) {
+    const created = !m;
+    pending = { id: ids[0]!, no: ids.length, site, created, batch: { ids, hooks: h } };
+    void (async () => {
+      if (created) await setMap(site, {});
+      focusBase = true;
+      openSheet();
+    })();
+    return;
+  }
+  void runBatch(ids, askHost(m.base), h);
+}
+
+async function runBatch(ids: string[], asked: Promise<boolean>, h: BatchHooks): Promise<void> {
+  if (batching) return;
+  batching = true;
+  h.start(ids);
+  try {
+    if (!(await asked)) {
+      ids.forEach((id, i) => h.result(id, false, '권한 없음', i + 1, ids.length));
+      return failLine({ error: 'Jira 주소 권한을 받지 못했습니다' });
+    }
+    let login: Err | null = null;
+    let any = false;
+    const notes: string[] = [];
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i]!;
+      const r = await ctx.send<{ key: string; url: string; failed: string[]; already?: boolean; parentDropped?: boolean } | Err>({ t: 'jiraSend', id });
+      if (isErr(r)) {
+        if (r.login) login = r;
+        h.result(id, false, reasonOf(r.error), i + 1, ids.length);
+        continue;
+      }
+      any = true;
+      if (r.failed.length) notes.push(`${r.key} 첨부를 올리지 못했습니다 — ${r.failed.join(', ')}`);
+      if (r.parentDropped) notes.push(`${r.key} — Jira 가 상위 이슈 연결을 받지 않아 연결 없이 만들었습니다`);
+      h.result(id, true, r.failed.length ? attNote(r.failed) : '', i + 1, ids.length);
+    }
+    if (login) failLine(login);
+    else if (any) setLine('');
+    if (notes.length) ctx.say(notes.join('\n'), notes.some((n) => n.includes('첨부')));
+  } finally {
+    batching = false;
+    h.end();
+    await ctx.render();
+  }
 }
 
 /* ── 그룹 ─────────────────────────────────────────────────────────── */

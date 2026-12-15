@@ -413,6 +413,137 @@ export const extJiraSpecs: Spec[] = [
       const doc = html ? parseManna(readFileSync(file, 'utf8')).doc : null;
       const a1 = doc?.screens[0].annotations.find((a) => a.id === c1.id);
       check('내보낸 문서 — Comment 에 이슈 키 · 주소 (동기화 표시는 걷는다), 답글의 댓글 id', a1?.jira?.key === key1 && a1.jira.url === sent1?.url && !('att' in (a1.jira as object)) && !('cat' in (a1.jira as object)) && a1.replies.every((r) => !!r.jira), JSON.stringify(a1?.jira));
+
+      // F. 여러 개 선택 → Jira로 보내기 — 연결 없는 다른 사이트에서
+      const { url: SITE2, server: server2 } = await serve('example/proto');
+      e.ctx.on('close', () => server2.close());
+      const o2 = new URL(SITE2).origin;
+      const p2 = await e.ctx.newPage();
+      await p2.goto(SITE2, { waitUntil: 'load' });
+      const tid2 = await e.sw.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url?.startsWith(u))?.id ?? -1, o2);
+      await sw(e, 'enableSite', o2, tid2);
+      const gA = await sw<G>(e, 'addGroup', o2, '설비 목록');
+      const gB = await sw<G>(e, 'addGroup', o2, '알람');
+      const save2 = (d: Record<string, unknown>) => sw<C>(e, 'save', { url: SITE2, page: o2 + new URL(SITE2).pathname, pageTitle: '설비', body: '본문', ...d });
+      const q1 = await save2({ title: '설비 목록 정렬이 안 됨', group: gA.id });
+      const q2 = await save2({ title: '상태 칩 색이 흐림', group: gA.id });
+      const q3 = await save2({ title: '검색 칸 안내 문구 잘림', group: gA.id });
+      const q4 = await save2({ title: '알람 시간이 UTC 로 보임', group: gB.id });
+      const q5 = await save2({ title: '알람 소리 끄기 버튼 없음', group: gB.id });
+      const q6 = await save2({ title: '새로고침 주기 표시' });
+      const q7 = await save2({ title: '내보내기 단추 권한 확인' });
+      await p2.bringToFront();
+      await until(() => panel.evaluate((h) => document.getElementById('l-path')?.textContent?.startsWith(h) ?? false, new URL(SITE2).host), 6000);
+      await until(() => panel.$(card(q7.id)), 6000);
+      const tog = async () => panel.$eval('#sel-mode', (b) => ({ on: b.classList.contains('is-on') && b.getAttribute('aria-pressed') === 'true', title: b.getAttribute('title'), last: b.parentElement!.lastElementChild?.id, send: !(document.getElementById('sel-send') as HTMLElement).hidden, boxes: document.querySelectorAll('.card .card-head > .sel:first-child').length }));
+      const off0 = await tog();
+      check('여러 개 선택 — 그룹 줄 오른쪽 끝 토글(꺼짐), 체크 · ✈ 없음', !off0.on && off0.title === '여러 개 선택' && off0.last === 'sel-send' && !off0.send && off0.boxes === 0, JSON.stringify(off0));
+      await panel.click('#sel-mode');
+      await until(() => panel.$('.card .sel'), 3000);
+      const on1 = await tog();
+      const go1 = await panel.$eval('#sel-send', (b) => ({ dis: (b as HTMLButtonElement).disabled, title: b.getAttribute('title'), cnt: (b.querySelector('.cnt') as HTMLElement).hidden, bg: getComputedStyle(document.getElementById('sel-mode')!).backgroundColor }));
+      check('여러 개 선택 켬 — 초록 토글 · 카드마다 맨 왼쪽 체크 · ✈ 는 꺼짐(0개, 배지 없음)', on1.on && on1.send && on1.boxes === 7 && go1.dis && go1.title === 'Jira로 보내기' && go1.cnt && go1.bg === 'rgb(63, 125, 43)', JSON.stringify({ on1, go1 }));
+      await panel.click('#sel-mode');
+      const off1 = await until(async () => ((await tog()).boxes === 0 ? tog() : null), 3000);
+      check('토글을 다시 누르면 닫힌다 — 체크 · ✈ 가 사라진다', !!off1 && !off1.on && !off1.send);
+
+      // 연결 없는 사이트 — 고른 것을 보내면 설정 창, 저장하고 보내기로 이어서 모두
+      await panel.click('#sel-mode');
+      await panel.click(`${card(q1.id)} .sel`);
+      await until(() => panel.$(`${card(q1.id)}.is-sel`), 3000);
+      check('체크하면 고른 카드 — 연한 초록 바탕 · 초록 테두리, ✈ 배지 1', await panel.$eval(card(q1.id), (c) => c.classList.contains('is-sel') && getComputedStyle(c).borderTopColor !== getComputedStyle(document.querySelector('.card:not(.is-sel)')!).borderTopColor) && (await panel.textContent('#sel-send .cnt')) === '1');
+      await panel.click('#sel-send');
+      await until(() => panel.$('#jira-sheet:not([hidden]) .map.is-cur'), 3000);
+      const msg2 = (await panel.textContent('.sheet-msg')) ?? '';
+      check('연결 없는 사이트 — ✈ 를 누르면 설정 창(지금 사이트 새 줄, 고른 Comment 개수)', msg2.includes('Jira 연결이 없습니다') && msg2.includes('고른 Comment 1개를') && (await panel.$eval('.map.is-cur .cur-badge', (b) => b.textContent)) === '지금 사이트 · 새 줄', msg2);
+      await panel.fill('.map.is-cur .j-base', jira.url);
+      await panel.press('.map.is-cur .j-base', 'Tab');
+      await until(async () => (await panel.$eval('.map.is-cur .j-base', (i) => (i as HTMLInputElement).value)) === jira.url, 3000);
+      await panel.fill('.map.is-cur .j-project', 'QA');
+      await panel.press('.map.is-cur .j-project', 'Tab');
+      await until(() => panel.$('.j-go:not([disabled])'), 6000);
+      await panel.click('.j-go');
+      const k1 = await until(async () => (await getC(e, q1.id))?.jira, 8000);
+      const after1 = await until(() => panel.$(`${card(q1.id)} .sel.is-sent[disabled]`), 4000);
+      check('저장하고 보내기 — 고른 것을 이어서 보내고 선택은 열린 채, 보낸 카드는 체크 꺼짐 · 성공', !!k1 && !!after1 && (await panel.textContent(`${card(q1.id)} .sst.ok`)) === '성공' && (await tog()).on, JSON.stringify(k1));
+      const t1 = await panel.$eval(`${card(q1.id)} .sel`, (b) => ({ title: b.getAttribute('title'), checked: b.getAttribute('aria-checked'), sel: b.closest('.card')!.classList.contains('is-sel'), key: !!b.closest('.card')!.querySelector('.btn.jira.sent') }));
+      check('보낸 카드 — 체크 꺼짐 · 회색, "이미 Jira로 보냄 · 키", Jira에서 보기는 그대로', t1.title === `이미 Jira로 보냄 · ${k1?.key}` && t1.checked === 'false' && !t1.sel && t1.key, JSON.stringify(t1));
+      await panel.click('#sel-mode');
+      check('선택을 닫으면 상태 줄이 사라진다', !!(await until(async () => ((await panel.$$('.sst')).length === 0 ? true : null), 3000)));
+      await panel.evaluate((id) => chrome.runtime.sendMessage({ t: 'jiraSend', id }), q5.id);
+      await until(async () => (await getC(e, q5.id))?.jira, 6000);
+
+      // Shift 범위 — 그룹을 넘어, 보낸 것(q5)은 건너뛴다
+      await panel.click('#sel-mode');
+      await until(() => panel.$(`${card(q5.id)} .sel.is-sent`), 3000);
+      await panel.click(`${card(q2.id)} .sel`);
+      await until(() => panel.$(`${card(q2.id)} .sel[aria-checked="true"]`), 3000);
+      await panel.click(`${card(q6.id)} .sel`, { modifiers: ['Shift'] });
+      await until(() => panel.$(`${card(q6.id)} .sel[aria-checked="true"]`), 3000);
+      const picks = async () => panel.$$eval('.card', (cs) => cs.filter((c) => c.querySelector('.sel')?.getAttribute('aria-checked') === 'true').map((c) => (c as HTMLElement).dataset.id));
+      const r1 = await picks();
+      check('Shift+클릭 — 그 사이를 모두(그룹을 넘어), 보낸 것은 건너뛴다 · 배지 4', JSON.stringify(r1) === JSON.stringify([q2.id, q3.id, q4.id, q6.id]) && (await panel.textContent('#sel-send .cnt')) === '4', JSON.stringify(r1));
+      await panel.click('#sel-mode');
+      await until(async () => ((await tog()).boxes === 0 ? true : null), 3000);
+      // 선택이 꺼진 채 카드 머리 Shift+클릭 → 선택을 켜고 앞서 누른 카드부터
+      await panel.click(`${card(q3.id)} .card-head .title`);
+      await wait(300);
+      await panel.click(`${card(q4.id)} .card-head .title`, { modifiers: ['Shift'] });
+      await until(() => panel.$('.card .sel'), 3000);
+      const r2 = await picks();
+      check('선택이 꺼진 채 머리 Shift+클릭 — 선택을 켜고 앞서 누른 카드부터 그 카드까지', (await tog()).on && JSON.stringify(r2) === JSON.stringify([q3.id, q4.id]), JSON.stringify(r2));
+      await panel.click(`${card(q2.id)} .sel`);
+      await until(() => panel.$(`${card(q2.id)} .sel[aria-checked="true"]`), 3000);
+
+      // 하나씩 보내기 — 대기중 · 성공, 배지 끝낸 수/전체
+      await setMock({ createDelay: 500 });
+      await panel.evaluate((ids) => {
+        const w = window as unknown as { __snaps: unknown[] };
+        w.__snaps = [];
+        new MutationObserver(() => {
+          const b = document.getElementById('sel-send') as HTMLButtonElement;
+          const c = b.querySelector('.cnt') as HTMLElement;
+          w.__snaps.push({ cnt: c.hidden ? '' : c.textContent, title: b.title, dis: b.disabled, tog: (document.getElementById('sel-mode') as HTMLButtonElement).disabled, boxDis: [...document.querySelectorAll('.card .sel')].every((x) => (x as HTMLButtonElement).disabled), st: ids.map((id) => document.querySelector(`.card[data-id="${id}"] .sst`)?.textContent ?? '') });
+        }).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+      }, [q2.id, q3.id, q4.id]);
+      await panel.click('#sel-send');
+      const all3 = await until(async () => ((await getC(e, q2.id))?.jira && (await getC(e, q3.id))?.jira && (await getC(e, q4.id))?.jira ? true : null), 12000);
+      await until(async () => ((await panel.textContent(`${card(q4.id)} .sst`)) === '성공' && !(await panel.$eval('#sel-mode', (b) => (b as HTMLButtonElement).disabled)) ? true : null), 4000);
+      type Snap = { cnt: string; title: string; dis: boolean; tog: boolean; boxDis: boolean; st: string[] };
+      const snaps = await panel.evaluate(() => (window as unknown as { __snaps: Snap[] }).__snaps);
+      const waitAll = snaps.find((x) => x.st.every((t) => t === '대기중'));
+      const oneOf3 = snaps.find((x) => x.cnt === '1/3' && x.st.join() === '성공,대기중,대기중');
+      check('보내는 중 — 고른 카드 모두 "대기중", ✈ 꺼짐 · "보내는 중", 토글 · 체크도 꺼짐', !!waitAll && waitAll.dis && waitAll.title === '보내는 중' && waitAll.tog && waitAll.boxDis, JSON.stringify(waitAll));
+      check('하나씩 차례로 — 배지 1/3 일 때 첫째 성공 · 나머지 대기중', !!all3 && !!oneOf3, JSON.stringify(snaps.map((x) => `${x.cnt}|${x.st.join('/')}`).filter((v, i, a) => a.indexOf(v) === i)));
+      const ord = (await state()).issues.filter((i) => [q2, q3, q4].some((m) => m.title === i.summary)).map((i) => i.summary);
+      check('보낸 차례 = 패널 차례', JSON.stringify(ord) === JSON.stringify([q2.title, q3.title, q4.title]), JSON.stringify(ord));
+      const done3 = await panel.evaluate((ids) => ids.map((id) => ({ st: document.querySelector(`.card[data-id="${id}"] .sst.ok`)?.textContent, sent: !!document.querySelector(`.card[data-id="${id}"] .sel.is-sent[disabled]`), key: !!document.querySelector(`.card[data-id="${id}"] .btn.jira.sent`) })), [q2.id, q3.id, q4.id]);
+      const goAfter = await panel.$eval('#sel-send', (b) => ({ dis: (b as HTMLButtonElement).disabled, cnt: (b.querySelector('.cnt') as HTMLElement).hidden, title: b.getAttribute('title') }));
+      check('보낸 뒤 — 선택은 열린 채, 성공한 카드는 보낸 것(체크 꺼짐 · 키), ✈ 는 0개로 꺼짐', done3.every((x) => x.st === '성공' && x.sent && x.key) && goAfter.dis && goAfter.cnt && goAfter.title === 'Jira로 보내기' && (await tog()).on, JSON.stringify({ done3, goAfter }));
+      await setMock({ createDelay: 0 });
+
+      // 실패 — "실패 : 이유"(빨간 글 · 테두리), 체크는 남아 다시 누르면 그것만 다시
+      await setMock({ denySummary: '권한 확인' });
+      await panel.click(`${card(q6.id)} .sel`);
+      await until(() => panel.$(`${card(q6.id)} .sel[aria-checked="true"]`), 3000);
+      await panel.click(`${card(q7.id)} .sel`);
+      await until(() => panel.$(`${card(q7.id)} .sel[aria-checked="true"]`), 3000);
+      await panel.click('#sel-send');
+      const f7 = await until(async () => (await panel.textContent(`${card(q7.id)} .sst.err`)) || null, 8000);
+      await until(async () => ((await panel.textContent(`${card(q6.id)} .sst`)) === '성공' ? true : null), 4000);
+      const fail7 = await panel.$eval(card(q7.id), (c) => ({ fail: c.classList.contains('is-fail'), checked: c.querySelector('.sel')?.getAttribute('aria-checked'), color: getComputedStyle(c.querySelector('.sst')!).color }));
+      check('실패 — "실패 : 권한 없음" 빨간 글 · 빨간 테두리, 체크는 남는다 · 배지 1', f7 === '실패 : 권한 없음' && fail7.fail && fail7.checked === 'true' && fail7.color === 'rgb(154, 75, 58)' && (await panel.textContent('#sel-send .cnt')) === '1' && !(await getC(e, q7.id))?.jira && !!(await getC(e, q6.id))?.jira, JSON.stringify({ f7, fail7 }));
+      await setMock({ denySummary: '' });
+      const before7 = (await state()).issues.length;
+      await panel.click('#sel-send');
+      const k7 = await until(async () => (await getC(e, q7.id))?.jira, 8000);
+      await until(async () => ((await panel.textContent(`${card(q7.id)} .sst`)) === '성공' ? true : null), 4000);
+      check('다시 누르면 실패한 것만 다시 보낸다 — 성공', !!k7 && (await state()).issues.length === before7 + 1 && (await panel.textContent(`${card(q7.id)} .sst`)) === '성공' && !(await panel.$(`${card(q7.id)}.is-fail`)));
+      await panel.click('#sel-mode');
+      await until(async () => ((await tog()).boxes === 0 ? true : null), 3000);
+      await p2.close();
+      await front();
+
       check('패널 — 오류 없음', !errs.length, errs.join(' / '));
     },
   },
