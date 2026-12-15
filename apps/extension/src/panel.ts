@@ -15,7 +15,7 @@ import { commentsOfSite, getBlob } from './db';
 import { exportLink, fileNameFor, lastVersion, recordVersion, versionOr } from './export';
 import { forgetHandle, getHandle, pickFile, picker, setHandle, writable, writeFile, type FileHandle } from './files';
 import { foldedOf, setFolded } from './fold';
-import { cardButtons, closePop, groupButton, initJira, keyChip, loadJira, maybeSync, reanchorPop, sendMany, type BatchHooks } from './jira-ui';
+import { cardButtons, closePop, groupButton, initJira, JIRA_VIS_OFF, JIRA_VIS_ON, jiraVisible, keyChip, loadJira, loadJiraVis, maybeSync, reanchorPop, sendMany, setJiraVis, type BatchHooks } from './jira-ui';
 import { foldMemos, memosOf, mountMemos } from './memos';
 import { arrange, layoutOf, orderOf, sameItem, setLayout, sortBy, type Item } from './order';
 import { CHECK_OFF, CHECK_ON, groupPath, originOf, pageKey, sameSite, subtree, setShowDone, settings, showDoneOf, shortUrl, type ExtComment, type Group, type RecDisplay, type RecState, type Settings, type ToContent, type ToWorker } from './shared';
@@ -157,6 +157,7 @@ async function render(): Promise<void> {
   const order = await orderOf(page).catch(() => [] as string[]);
   const saved = await layoutOf(page).catch(() => ({}) as Record<string, Item[]>);
   showDone = await showDoneOf(page).catch(() => false);
+  await loadJiraVis(page).catch(() => true);
   if (my !== seq) return;
   const title = tab?.title?.trim() || list.find((c) => c.pageTitle)?.pageTitle || shortUrl(page);
   $('l-title').textContent = title;
@@ -255,6 +256,16 @@ async function render(): Promise<void> {
   dt.setAttribute('aria-pressed', String(showDone));
   dt.title = showDone ? '완료 숨기기' : '완료 보기';
   dt.innerHTML = `${CHECK_ON}<span>${doneN}</span>`;
+  // Jira 표시 — 보낸 것이 있을 때만. 켜면 초록, 끄면 회색 + 빗금
+  const sentN = list.filter((c) => c.jira).length;
+  const jv = $('jira-vis');
+  const shown = jiraVisible();
+  jv.hidden = !sentN;
+  jv.classList.toggle('is-on', shown);
+  jv.setAttribute('aria-pressed', String(shown));
+  jv.title = shown ? 'Jira 표시 숨기기' : 'Jira 표시 보기';
+  jv.setAttribute('aria-label', jv.title);
+  jv.innerHTML = `${shown ? JIRA_VIS_ON : JIRA_VIS_OFF}<span>${sentN}</span>`;
 }
 
 /** 그룹 이름 받기 — Enter 로 넣고, Esc · 빈칸으로 그만 */
@@ -1031,6 +1042,10 @@ addEventListener('keydown', (e) => {
 /* ── 그룹 ─────────────────────────────────────────────────────────── */
 $('done-toggle').onclick = async () => {
   await setShowDone(page, !showDone);
+  await render();
+};
+$('jira-vis').onclick = async () => {
+  await setJiraVis(page, !jiraVisible());
   await render();
 };
 $('fold-all').onclick = async () => {

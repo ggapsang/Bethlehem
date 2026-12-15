@@ -435,6 +435,7 @@ export const extJiraSpecs: Spec[] = [
       await p2.bringToFront();
       await until(() => panel.evaluate((h) => document.getElementById('l-path')?.textContent?.startsWith(h) ?? false, new URL(SITE2).host), 6000);
       await until(() => panel.$(card(q7.id)), 6000);
+      check('Jira 표시 단추 — 보낸 Comment 가 없으면 숨김', await panel.$eval('#jira-vis', (b) => (b as HTMLElement).hidden));
       const tog = async () => panel.$eval('#sel-mode', (b) => ({ on: b.classList.contains('is-on') && b.getAttribute('aria-pressed') === 'true', title: b.getAttribute('title'), last: b.parentElement!.lastElementChild?.id, send: !(document.getElementById('sel-send') as HTMLElement).hidden, boxes: document.querySelectorAll('.card .card-head > .sel:first-child').length }));
       const off0 = await tog();
       check('여러 개 선택 — 그룹 줄 오른쪽 끝 토글(꺼짐), 체크 · ✈ 없음', !off0.on && off0.title === '여러 개 선택' && off0.last === 'sel-send' && !off0.send && off0.boxes === 0, JSON.stringify(off0));
@@ -541,6 +542,36 @@ export const extJiraSpecs: Spec[] = [
       check('다시 누르면 실패한 것만 다시 보낸다 — 성공', !!k7 && (await state()).issues.length === before7 + 1 && (await panel.textContent(`${card(q7.id)} .sst`)) === '성공' && !(await panel.$(`${card(q7.id)}.is-fail`)));
       await panel.click('#sel-mode');
       await until(async () => ((await tog()).boxes === 0 ? true : null), 3000);
+
+      // G. Jira 표시 보이기 · 숨기기 — 완료 보기 바로 오른쪽, 보낸 수, 끄면 키 칩 · Jira에서 보기 · 상태를 숨긴다
+      const q8 = await save2({ title: '로그 보기 단추 위치' });
+      await until(() => panel.$(card(q8.id)), 4000);
+      await panel.click(`${card(q4.id)} .tagb`);
+      await until(() => panel.$(`${card(q4.id)}.is-folded .jira-key`), 3000);
+      const jv = async () => panel.$eval('#jira-vis', (b) => ({ hidden: (b as HTMLElement).hidden, n: b.querySelector('span')?.textContent, on: b.classList.contains('is-on') && b.getAttribute('aria-pressed') === 'true', title: b.getAttribute('title'), prev: b.previousElementSibling?.id, svg: !!b.querySelector('svg'), color: getComputedStyle(b).color }));
+      const jv1 = await jv();
+      check('Jira 표시 단추 — 완료 보기 바로 오른쪽 · 보낸 수 7 · 켜짐(초록) "Jira 표시 숨기기"', !jv1.hidden && jv1.n === '7' && jv1.on && jv1.title === 'Jira 표시 숨기기' && jv1.prev === 'done-toggle' && jv1.svg && jv1.color === 'rgb(63, 125, 43)', JSON.stringify(jv1));
+      const marks = () => panel.evaluate(() => ({ chip: document.querySelectorAll('#list .jira-key').length, open: document.querySelectorAll('#list .btn.jira.sent').length, st: document.querySelectorAll('#list .jira-st').length, plane: document.querySelectorAll('#list .btn.jira:not(.sent)').length }));
+      const m1 = await marks();
+      await panel.click('#jira-vis');
+      await until(async () => ((await jv()).on ? null : true), 3000);
+      const jv2 = await jv();
+      const m2 = await marks();
+      check('끄면 — 키 칩 · Jira에서 보기 · 상태 글자가 사라지고 안 보낸 카드의 ✈ 는 남는다 · "Jira 표시 보기"', m1.chip === 1 && m1.open === 6 && m1.st === 6 && m2.chip === 0 && m2.open === 0 && m2.st === 0 && m2.plane === 1 && !!(await panel.$(`${card(q8.id)} .btn.jira:not(.sent)`)) && jv2.title === 'Jira 표시 보기' && jv2.n === '7' && !jv2.hidden, JSON.stringify({ m1, m2, jv2 }));
+      await panel.click('#sel-mode');
+      await until(() => panel.$('.card .sel'), 3000);
+      check('끈 채 여러 개 선택 — 보낸 카드의 체크는 그대로 꺼짐', await panel.$eval(`${card(q1.id)} .sel`, (b) => (b as HTMLButtonElement).disabled && b.classList.contains('is-sent')) && !(await panel.$eval(`${card(q8.id)} .sel`, (b) => (b as HTMLButtonElement).disabled)));
+      await panel.click('#sel-mode');
+      await until(async () => ((await tog()).boxes === 0 ? true : null), 3000);
+      await panel.reload();
+      await until(() => panel.$(card(q8.id)), 6000);
+      const jv3 = await jv();
+      const hide = ((await e.sw.evaluate(() => chrome.storage.local.get('jiraHide'))).jiraHide ?? {}) as Record<string, boolean>;
+      check('패널을 다시 열어도 꺼진 채 (chrome.storage.local jiraHide, 사이트마다)', !jv3.on && jv3.title === 'Jira 표시 보기' && (await marks()).open === 0 && hide[o2] === true, JSON.stringify({ jv3, hide }));
+      await panel.click('#jira-vis');
+      await until(async () => ((await jv()).on ? true : null), 3000);
+      const m3 = await marks();
+      check('다시 켜면 — 키 칩 · Jira에서 보기 · 상태가 돌아온다', m3.chip === 1 && m3.open === 6 && m3.st === 6, JSON.stringify(m3));
       await p2.close();
       await front();
 

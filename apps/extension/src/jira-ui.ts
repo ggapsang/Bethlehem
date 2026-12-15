@@ -58,6 +58,26 @@ const openTab = (url: string) => void chrome.tabs.create({ url });
 export async function loadJira(): Promise<void> {
   store = await jiraStore();
 }
+
+/* ── Jira 표시 보이기 · 숨기기 — 사이트마다 (chrome.storage.local jiraHide[사이트] = true 면 숨김, 없으면 보임) ── */
+let jiraShown = true;
+export const jiraVisible = () => jiraShown;
+const hiddenSites = async (): Promise<Record<string, boolean>> => ((await chrome.storage.local.get('jiraHide')).jiraHide as Record<string, boolean> | undefined) ?? {};
+export async function loadJiraVis(site: string): Promise<boolean> {
+  jiraShown = !site || !(await hiddenSites())[site];
+  return jiraShown;
+}
+export async function setJiraVis(site: string, on: boolean): Promise<void> {
+  const all = { ...(await hiddenSites()) };
+  if (on) delete all[site];
+  else all[site] = true;
+  jiraShown = on;
+  await chrome.storage.local.set({ jiraHide: all });
+}
+/** 툴바 단추 아이콘 — 키 칩(알약 + 새 탭 화살표), 끄면 빗금 */
+const CHIP = '<rect x="1.25" y="4.25" width="13.5" height="7.5" rx="3.75"/><path d="M4.25 8h3"/><path d="M9.6 9.6 11.9 7.3M9.9 7h2.3v2.3"/>';
+export const JIRA_VIS_ON = svg(16, CHIP, 1.5);
+export const JIRA_VIS_OFF = svg(16, `${CHIP}<path class="jv-gap" d="M2.25 2.25l11.5 11.5" stroke-width="3.5"/><path d="M2.25 2.25l11.5 11.5"/>`, 1.5);
 async function saveMaps(maps: JiraMap[]): Promise<void> {
   store = { ...store, maps };
   await setJiraStore({ maps });
@@ -936,6 +956,8 @@ async function openGroupPop(anchor: HTMLElement, g: Group): Promise<void> {
 /* ── 카드 조각 ────────────────────────────────────────────────────── */
 /** 카드 줄의 ✈ / 보낸 뒤 새 탭 열기 + 상태 이름 */
 export function cardButtons(c: ExtComment, no: number): HTMLElement[] {
+  // Jira 표시를 끈 사이트 — 보낸 카드의 Jira에서 보기 · 상태를 숨긴다 (안 보낸 카드의 ✈ 는 그대로)
+  if (c.jira && !jiraShown) return [];
   const b = el('button', `btn ico jira${c.jira ? ' sent' : ''}`);
   b.type = 'button';
   b.dataset.card = c.id;
@@ -962,7 +984,7 @@ export function cardButtons(c: ExtComment, no: number): HTMLElement[] {
 }
 /** 접은 카드 — 제목 옆 이슈 키 */
 export function keyChip(c: ExtComment): HTMLElement | null {
-  if (!c.jira) return null;
+  if (!c.jira || !jiraShown) return null;
   const a = el('a', 'jira-key', c.jira.key);
   a.href = c.jira.url;
   a.title = `${c.jira.url} 열기`;

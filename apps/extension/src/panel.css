@@ -308,3 +308,8 @@ video { display: block; width: 100%; border-radius: var(--r-in); background: #00
 .sst.wait { color: var(--text-2); }
 .sst.ok { color: var(--accent-ink); }
 .sst.err { color: var(--danger); }
+/* Jira 표시 보이기 · 숨기기 — 완료 보기 바로 오른쪽, 같은 꼴(키 칩 아이콘 + 보낸 수). 켜면 초록, 끄면 회색 + 빗금 */
+.btn.sq.jvis { padding: 0 6px; font-size: 11px; font-weight: 700; gap: 3px; }
+.btn.sq.jvis svg { width: 14px; height: 14px; }
+.btn.sq.jvis.is-on { color: var(--accent); }
+.jvis .jv-gap { stroke: var(--card, var(--bg)); }
