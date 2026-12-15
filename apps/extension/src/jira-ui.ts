@@ -181,7 +181,15 @@ async function loadLists(site: string): Promise<void> {
   const pr = await ctx.send<{ list: { key: string; name: string }[] } | Err>({ t: 'jiraProjects', base });
   if (!isErr(pr)) st.projects = pr.list;
   rows.set(site, st);
-  if (m.project.trim()) await loadTypes(site);
+  // 프로젝트 칸에 키 대신 이름(예: "모두의 AI 공장장")을 쳐 두었으면 불러온 목록에서 그 이름의 키로 바꾼다
+  const typed = m.project.trim();
+  if (typed && st.projects && !st.projects.some((p) => p.key === typed.toUpperCase())) {
+    const hit = st.projects.find((p) => p.name.trim().toLowerCase() === typed.toLowerCase());
+    if (hit) await setMap(site, { project: hit.key });
+  } else if (typed && typed !== typed.toUpperCase() && st.projects?.some((p) => p.key === typed.toUpperCase())) {
+    await setMap(site, { project: typed.toUpperCase() });
+  }
+  if (mapOf(site)?.project.trim()) await loadTypes(site);
   else if (sheetOpen()) await drawSheet();
 }
 async function loadTypes(site: string): Promise<void> {
@@ -348,8 +356,10 @@ function row(m: JiraMap, cur: boolean, tok: JiraToken | undefined): HTMLElement 
   baseIn.dataset.f = `${key}:base`;
   baseIn.onchange = async () => {
     const b = jiraBase(baseIn.value) || baseIn.value.trim();
+    // Jira 화면 주소를 통째로 붙여 넣었으면 그 안의 프로젝트 키(/projects/MODU/ · /browse/MODU-3)로 프로젝트 칸을 채운다
+    const k = /\/(?:projects|browse)\/([A-Z][A-Z0-9_]+)(?:[-/?#]|$)/i.exec(baseIn.value)?.[1]?.toUpperCase();
     rows.set(m.site, {});
-    await setMap(m.site, { base: b });
+    await setMap(m.site, { base: b, ...(k && !m.project.trim() ? { project: k } : {}) });
     await drawSheet();
   };
   grid.append(el('span', 'lbl', 'Jira 주소'), baseIn);

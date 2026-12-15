@@ -237,8 +237,12 @@ export function jiraBase(s: string): string {
   try {
     const u = new URL(/^https?:\/\//i.test(t) ? t : `https://${t}`);
     if (!/^https?:$/.test(u.protocol) || !(u.hostname.includes('.') || u.hostname === 'localhost')) return '';
-    // 데이터 센터는 경로 아래에 둘 때가 있다 (https://host/jira) — 경로는 두고 끝의 / 만 뗀다
-    return u.origin + u.pathname.replace(/\/+$/, '');
+    // Cloud 는 늘 호스트 바로 아래 — 브라우저 주소창에서 통째로 붙여 넣은 경로(/jira/core/projects/…)는 버린다
+    if (/\.atlassian\.net$/i.test(u.hostname)) return u.origin;
+    // 데이터 센터는 경로 아래에 둘 때가 있다 (https://host/jira) — 화면 경로(/browse/ · /projects/ · /secure/ …)부터는 자르고 끝의 / 만 뗀다
+    const ui = u.pathname.search(/\/(browse|projects|secure|issues|jira\/(software|core|servicedesk|your-work|dashboards|projects))(\/|$)|\/plugins\/servlet\//i);
+    const path = ui >= 0 ? u.pathname.slice(0, ui) : u.pathname;
+    return u.origin + path.replace(/\/+$/, '');
   } catch {
     return '';
   }
