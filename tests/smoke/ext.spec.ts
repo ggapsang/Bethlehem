@@ -304,6 +304,9 @@ export const extSpecs: Spec[] = [
       // Esc 한 번 — 패널에서 켠 피커를 패널에서도, 페이지에서도 한 번에 끈다
       await panel.click('#pick');
       check('패널 피커 단추 — 피커가 켜진다', !!(await until(async () => (await state(e, id))?.picker, 3000)), `${await panel.textContent('#msg')} · ${JSON.stringify(await state(e, id))} · ${await panel.evaluate(() => JSON.stringify({ t: document.activeElement?.id, vis: document.visibilityState }))}`);
+      // 켜진 채로 남는다 — 이미 켠 사이트에서 누르면 content script 를 다시 넣지 않는다(다시 넣으면 앞의 것을 거두며 방금 켠 피커가 꺼졌다)
+      await wait(1200);
+      check('패널 피커 단추 — 켜진 채로 남는다(다시 넣어 꺼지지 않음)', (await state(e, id))?.picker === true && (await page.evaluate(() => document.querySelectorAll('terrarium-ext').length)) === 1, `${await panel.textContent('#msg')} · ${JSON.stringify(await state(e, id))}`);
       await panel.keyboard.press('Escape');
       check('패널에서 Esc 한 번 — 피커가 꺼진다', !!(await until(async () => (await state(e, id))?.picker === false, 3000)));
       await panel.click('#pick');
@@ -974,6 +977,22 @@ export const extSpecs: Spec[] = [
       await wait(1200);
       await poke();
       await report('↻ 직후 옛 탭');
+      // 새로고침하지 않은 옛 탭 — 패널의 피커 단추가 새 content script 를 넣고 피커를 켠다, 켜진 채로 남는다
+      {
+        const pk = await e.ctx.newPage();
+        await watch(pk);
+        await pk.goto(`chrome-extension://${e.id}/panel.html`);
+        await tabs[0].bringToFront();
+        const t0 = await swk.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id ?? -1, SITE);
+        const pst = () => swk.evaluate((t) => chrome.tabs.sendMessage(t, { t: 'state' }).then((s: { picker: boolean }) => s.picker, () => null), t0);
+        await until(() => pk.evaluate(() => !!document.getElementById('l-path')!.textContent), 5000);
+        await pk.click('#pick');
+        const on = await until(async () => ((await pst()) ? true : null), 4000);
+        await wait(1200);
+        check('↻ 직후 옛 탭 — 패널 피커 단추로 피커가 켜지고 남는다', !!on && (await pst()) === true, `${await pk.textContent('#msg')} · ${await pst()}`);
+        await tabs[0].keyboard.press('Escape');
+        await pk.close();
+      }
       for (const p of tabs) await p.reload({ waitUntil: 'load' });
       await wait(1500);
       await poke();

@@ -979,32 +979,49 @@ $('rec').onclick = async () => {
   }
 };
 
-/** 이 사이트에서 켠다 — 권한 묻기는 사용자 동작 안에서만 되므로 누른 클릭에서 await 앞에 부른다. 이미 있으면 묻지 않는다 */
-function enableHere(): { origin: string; tabId: number; done: Promise<boolean> } | null {
+/** 이 사이트에서 켠다 — 권한 묻기는 사용자 동작 안에서만 되므로 누른 클릭에서 await 앞에 부른다. 이미 있으면 묻지 않는다.
+ *  켜기(content script 를 넣는다)는 enable() 을 부를 때만 — 살아 있는 content script 를 갈아 끼우면 거기서 방금 켠 피커가 꺼진다 */
+function enableHere(): { origin: string; tabId: number; enable: () => Promise<boolean> } | null {
   const origin = originOf(tab?.url ?? '');
   if (!isWeb(origin) || tab?.id == null) return null;
   const tabId = tab.id;
   const asked = chrome.permissions.request({ origins: [`${origin}/*`] }).catch(() => false);
-  const done = (async () => {
+  const enable = async () => {
     if (!(await asked)) return false;
     await send({ t: 'enable', origin, tabId });
     return true;
-  })();
-  return { origin, tabId, done };
+  };
+  return { origin, tabId, enable };
 }
-const pickerOn = () => toTab({ t: 'picker', on: true }).then(() => true, () => false);
+/** 피커 켜기 — 페이지(맨 위 프레임)의 content script 에. 켠 뒤 상태를 다시 물어 정말 켜졌는지 본다 */
+const pickerOn = async (): Promise<boolean> => {
+  if (tab?.id == null) return false;
+  const id = tab.id;
+  try {
+    await chrome.tabs.sendMessage(id, { t: 'picker', on: true } satisfies ToContent, { frameId: 0 });
+    const st = (await chrome.tabs.sendMessage(id, { t: 'state' } satisfies ToContent, { frameId: 0 })) as { picker?: boolean } | undefined;
+    return st?.picker === true;
+  } catch {
+    return false;
+  }
+};
 $('pick').onclick = async () => {
   say('');
-  const on = s.sites.includes(originOf(tab?.url ?? ''));
   const req = enableHere();
-  if (!req) return;
-  if (on && (await pickerOn())) return;
-  if (!(await req.done)) return say('사이트 권한이 없습니다', true);
-  for (let i = 0; i < 10; i++) {
-    if (await pickerOn()) return;
-    await new Promise((ok) => setTimeout(ok, 150));
+  if (!req) return say('이 탭에서는 피커를 켤 수 없습니다', true);
+  try {
+    // 켠 사이트 — 페이지의 content script 가 받으면 끝 (다시 켜지 않는다)
+    if (s.sites.includes(req.origin) && (await pickerOn())) return;
+    // 아직 안 켰거나 받는 것이 없다(확장을 다시 불러온 뒤의 옛 탭) — 켜서 넣은 뒤 다시
+    if (!(await req.enable())) return say('사이트 권한이 없습니다', true);
+    for (let i = 0; i < 10; i++) {
+      if (await pickerOn()) return;
+      await new Promise((ok) => setTimeout(ok, 150));
+    }
+    say('피커를 켜지 못했습니다', true);
+  } catch (e) {
+    say(`피커를 켜지 못했습니다 — ${(e as Error).message}`, true);
   }
-  say('피커를 켜지 못했습니다', true);
 };
 
 /* ── 켜지 않은 사이트 — "켤까요?" ─────────────────────────────────── */
@@ -1025,7 +1042,7 @@ async function showAsk(origin: string, my: number): Promise<void> {
 $('ask-on').onclick = async () => {
   say('');
   const req = enableHere();
-  if (!req || !(await req.done)) return;
+  if (!req || !(await req.enable().catch(() => false))) return;
   await render();
 };
 $('ask-x').onclick = async () => {

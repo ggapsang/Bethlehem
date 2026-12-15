@@ -58,6 +58,9 @@ async function unregister(): Promise<void> {
 const syncQuiet = () => void syncScripts().catch((e: Error) => console.warn('테라리움: 사이트 스크립트 등록', e.message));
 
 async function inject(tabId: number): Promise<void> {
+  // 살아 있는 content script 가 있으면 그대로 — 새로 넣으면 앞의 것을 거두므로 그 탭에서 켠 피커 · 열린 창이 사라진다.
+  // 확장을 다시 불러온 뒤의 옛 것은 답하지 않으므로 새로 들어간다
+  if (await chrome.tabs.sendMessage(tabId, { t: 'state' }).catch(() => null)) return;
   await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] }).catch(() => {});
 }
 
