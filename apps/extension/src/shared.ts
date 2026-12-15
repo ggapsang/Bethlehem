@@ -131,7 +131,10 @@ export type ToWorker =
   | { t: 'update'; id: string; title?: string; body?: string; images?: ImageRef[] }
   | { t: 'storeImage'; data: string; name?: string; w: number; h: number }
   | { t: 'move'; id: string; group: string | null }
-  | { t: 'done'; id: string; on: boolean }
+  /** replay — 되돌리기가 부른 것: 되돌리기 목록에 다시 쌓지 않는다 */
+  | { t: 'done'; id: string; on: boolean; replay?: boolean }
+  /** 되돌리기(패널의 Ctrl+Z) — 그 사이트에서 마지막으로 지운 Comment · 바꾼 완료 하나 (undo.ts) */
+  | { t: 'undo'; site: string }
   | { t: 'blob'; sha: string }
   /** display — 패널에서 눌렀다: tabCapture 가 막히면 화면 공유(getDisplayMedia)로 하라고 돌려준다 */
   | { t: 'rec'; tabId?: number; display?: boolean }

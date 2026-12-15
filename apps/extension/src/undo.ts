@@ -1,0 +1,95 @@
+/// <reference types="chrome" />
+/* 되돌리기 — service worker 쪽. 패널의 Ctrl+Z(⌘Z)가 부른다
+ *   Comment 지우기 · 완료 바꾸기(패널 · 페이지 창 어디서 했든)를 최근 20개까지 쌓는다 — chrome.storage.session 'undo'
+ *   (service worker 가 잠들었다 깨도 남는다. 브라우저를 닫으면 사라진다)
+ *   지운 Comment 는 통째로(id · 단 시각 = 번호 · 그룹 · Jira 이슈 · 답글 · 기록 · 그림 · 클립 — 그림 · 영상 blob 은 지우지 않으므로 그대로 이어진다)
+ *   와 끌어 놓은 차례(order.ts layout)의 자리를 둔다. 되돌리면 같은 것을 다시 넣고, 그 사이 차례가 다시 쓰여 빠졌으면 같은 자리에 끼운다
+ *   완료는 바꾸기 전 상태를 둔다 — 되돌리기는 보통 완료 바꾸기와 같은 길(기록 · Jira 상태 전환)로 */
+import { getComment, putComment } from './db';
+import type { Item } from './order';
+import { sameSite, type ExtComment } from './shared';
+
+const KEY = 'undo';
+const MAX = 20;
+
+/** 끌어 놓은 차례 안의 자리 — 저장 열쇠(사이트 · 예전 링크) · 담는 곳('' = 맨 위, 그룹 id) · 앞뒤 것 · 몇째 */
+interface Spot {
+  key: string;
+  box: string;
+  i: number;
+  prev?: Item;
+  next?: Item;
+}
+type Entry = { k: 'remove'; c: ExtComment; spot?: Spot } | { k: 'done'; id: string; page: string; on: boolean };
+/** 되돌린 것 — 패널이 한 줄로 알린다 */
+export type Undone = { k: 'remove' | 'done' };
+
+let chain: Promise<unknown> = Promise.resolve();
+function serial<T>(fn: () => Promise<T>): Promise<T> {
+  const run = chain.then(fn, fn);
+  chain = run.catch(() => {});
+  return run;
+}
+const stack = async (): Promise<Entry[]> => ((await chrome.storage.session.get(KEY))[KEY] as Entry[] | undefined) ?? [];
+const setStack = (list: Entry[]) => chrome.storage.session.set({ [KEY]: list.slice(-MAX) });
+const push = (e: Entry) => serial(async () => setStack([...(await stack()), e]));
+
+type Layout = Record<string, Item[]>;
+const layouts = async (): Promise<Record<string, Layout>> => ((await chrome.storage.local.get('layout')).layout as Record<string, Layout> | undefined) ?? {};
+const isCard = (id: string) => (x: Item) => x.k === 'c' && x.id === id;
+
+/** 지우기 전에 — Comment 통째와 차례 안의 자리 */
+export async function recordRemove(c: ExtComment): Promise<void> {
+  let spot: Spot | undefined;
+  for (const [key, lay] of Object.entries(await layouts())) {
+    if (!sameSite(key, c.page)) continue;
+    for (const [box, items] of Object.entries(lay)) {
+      const i = items.findIndex(isCard(c.id));
+      if (i >= 0) spot ??= { key, box, i, ...(items[i - 1] ? { prev: items[i - 1] } : {}), ...(items[i + 1] ? { next: items[i + 1] } : {}) };
+    }
+  }
+  await push({ k: 'remove', c, ...(spot ? { spot } : {}) });
+}
+
+/** 완료를 바꾼 뒤에 — 바꾸기 전 상태 */
+export const recordDone = (c: ExtComment) => push({ k: 'done', id: c.id, page: c.page, on: !!c.done });
+
+const pageOf = (e: Entry) => (e.k === 'remove' ? e.c.page : e.page);
+
+/** 그 사이트의 마지막 것 하나를 되돌린다 — 없으면 null. 되돌릴 수 없게 된 것(Comment 가 이미 있다 · 없다)은 걷고 그 앞의 것을 */
+export function undo(site: string, deps: { setDone: (id: string, on: boolean) => Promise<unknown>; changed: (page: string) => void }): Promise<Undone | null> {
+  return serial(async () => {
+    const list = await stack();
+    for (let i = list.length - 1; i >= 0; i--) {
+      const e = list[i]!;
+      if (!sameSite(pageOf(e), site)) continue;
+      list.splice(i, 1);
+      await setStack(list);
+      if (e.k === 'remove') {
+        if (await getComment(e.c.id)) continue;
+        await putComment(e.c);
+        if (e.spot) await putBack(e.c.id, e.c.page, e.spot);
+        deps.changed(e.c.page);
+        return { k: 'remove' };
+      }
+      const c = await getComment(e.id);
+      if (!c || !!c.done === e.on) continue;
+      await deps.setDone(e.id, e.on);
+      return { k: 'done' };
+    }
+    return null;
+  });
+}
+
+/** 차례가 그 사이 다시 쓰여(끌어 놓기) 빠졌으면 같은 자리에 — 뒤의 것 앞, 없으면 앞의 것 뒤, 없으면 몇째 */
+async function putBack(id: string, page: string, spot: Spot): Promise<void> {
+  const all = await layouts();
+  const has = Object.entries(all).some(([k, lay]) => sameSite(k, page) && Object.values(lay).some((items) => items.some(isCard(id))));
+  if (has || !all[spot.key]?.[spot.box]) return;
+  const items = [...all[spot.key]![spot.box]!];
+  const at = (x?: Item) => (x ? items.findIndex((y) => y.k === x.k && y.id === x.id) : -1);
+  const n = at(spot.next);
+  const p = at(spot.prev);
+  items.splice(n >= 0 ? n : p >= 0 ? p + 1 : Math.min(spot.i, items.length), 0, { k: 'c', id });
+  await chrome.storage.local.set({ layout: { ...all, [spot.key]: { ...all[spot.key], [spot.box]: items } } });
+}
