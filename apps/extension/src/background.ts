@@ -4,12 +4,12 @@
 import type { Clip } from '@core';
 import { MAX_W } from '@manna/stage/record';
 import { handleStoreImage, MAX_IMAGE_BYTES, sameImages } from './attach';
-import { addReply, asError, baseForSite, checkMap, hooks as jiraHooks, meta, openGroupIssue, openIssue, projects, pushDone, pushEdit, sendComment, sendGroup, sentComments, sync as jiraSync } from './jira';
+import { addReply, asError, baseForSite, checkMap, hooks as jiraHooks, meta, moveToReply, openGroupIssue, openIssue, projects, pushDone, pushEdit, sendComment, sendGroup, sentComments, sync as jiraSync, unmoveReply } from './jira';
 import { initSiteMenu } from './menu';
 import { clearChunks, countChunks, dropLeft, leftovers, SLICE_MS, stashChunks, type LeftMeta } from './recdb';
-import { allComments, commentsOf, commentsOfSite, deleteComment, getBlob, getComment, getNote, putBlob, putComment } from './db';
+import { allComments, commentsOf, commentsOfSite, deleteComment, getBlob, getComment, getNote, numbersOfSite, putBlob, putComment } from './db';
 import { isRef, originOf, pageKey, sameSite, settings, sha256, subtree, type Draft, type ExtComment, type Group, type RecDisplay, type RecState, type ToContent, type ToOffscreen, type ToWorker } from './shared';
-import { recordDone, recordRemove, undo } from './undo';
+import { recordDone, recordMove, recordRemove, undo } from './undo';
 import { errText, logged, quiet, warn } from './log';
 import { sha256Blob } from './sha-stream';
 
@@ -249,17 +249,30 @@ chrome.runtime.onStartup.addListener(() => {
  * Comment 의 글 · 다른 그림은 그대로 두고, sha 없는 자리만 뺀다 */
 export async function repairRefs(): Promise<number> {
   let n = 0;
-  for (const c of await allComments()) {
+  /** 깨진 자리를 뺀 것 — 고칠 것이 없으면 null */
+  const fix = <T extends Pick<ExtComment, 'shot' | 'clips' | 'images'>>(c: T): T | null => {
     const clips = (c.clips ?? []).filter(isRef);
     const images = (c.images ?? []).filter(isRef);
     const badShot = c.shot !== undefined && !isRef(c.shot);
-    if (!badShot && clips.length === (c.clips ?? []).length && images.length === (c.images ?? []).length) continue;
-    const next: ExtComment = { ...c };
+    if (!badShot && clips.length === (c.clips ?? []).length && images.length === (c.images ?? []).length) return null;
+    const next: T = { ...c };
     if (badShot) delete next.shot;
     if (c.clips) { if (clips.length) next.clips = clips; else delete next.clips; }
     if (c.images) { if (images.length) next.images = images; else delete next.images; }
-    await putComment(next);
-    console.warn('테라리움: 깨진 그림 · 영상 자리를 걷었다', c.id, { shot: c.shot, clips: c.clips, images: c.images });
+    return next;
+  };
+  for (const c of await allComments()) {
+    const top = fix(c);
+    // 답글(옮겨 넣은 Comment)의 그림 · 영상 자리도
+    const replies = (c.replies ?? []).map((r) => fix(r) ?? r);
+    const badReplies = replies.filter((r, i) => r !== c.replies[i]);
+    if (!top && !badReplies.length) continue;
+    await putComment({ ...(top ?? c), replies });
+    if (top) console.warn('테라리움: 깨진 그림 · 영상 자리를 걷었다', c.id, { shot: c.shot, clips: c.clips, images: c.images });
+    for (const r of badReplies) {
+      const was = c.replies.find((x) => x.id === r.id)!;
+      console.warn('테라리움: 답글의 깨진 그림 · 영상 자리를 걷었다', c.id, r.id, { shot: was.shot, clips: was.clips, images: was.images });
+    }
     n++;
   }
   return n;
@@ -711,8 +724,10 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
       return fetchImage(m.url);
     case 'list': {
       // 그 링크의 Comment(마커는 앵커가 있는 그 페이지에만) — 번호(no)는 패널과 같은 사이트 차례
+      // 답글로 옮긴 Comment 는 마커가 없지만 번호 자리는 지킨다 (db.ts numbersOfSite)
       const site = await commentsOfSite(originOf(m.page));
-      return site.flatMap((c, i) => (c.page === m.page ? [{ ...c, no: i + 1 }] : []));
+      const no = await numbersOfSite(originOf(m.page));
+      return site.flatMap((c, i) => (c.page === m.page ? [{ ...c, no: no.get(c.id) ?? i + 1 }] : []));
     }
     case 'remove': {
       const c = await getComment(m.id);
@@ -769,7 +784,19 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
     }
     case 'undo':
       // 되돌리기 — 완료는 보통 완료 바꾸기와 같은 길로 (기록 · Jira 상태 전환)
-      return undo(m.site, { setDone: (id, on) => handle({ t: 'done', id, on, replay: true }, sender), changed: (page) => broadcast({ t: 'changed', page }) });
+      return undo(m.site, { setDone: (id, on) => handle({ t: 'done', id, on, replay: true }, sender), unmove: unmoveReply, changed: (page) => broadcast({ t: 'changed', page }) });
+    case 'toReply': {
+      // 답글로 넣기 — 옮긴 Comment 는 목록 · 마커에서 빠지고(번호 자리는 그대로), Ctrl+Z 로 돌아온다
+      const r = await moveToReply(m.id, m.target, (await settings()).sig);
+      if ('error' in r) {
+        warn('답글로 넣기 — 넣지 못했다', { id: m.id, target: m.target, error: r.error });
+        return r;
+      }
+      await recordMove(r.moved);
+      broadcast({ t: 'changed', page: r.target.page });
+      if (r.moved.page !== r.target.page) broadcast({ t: 'changed', page: r.moved.page });
+      return { ok: true, reply: r.reply, target: r.target.id };
+    }
     case 'move': {
       const c = await getComment(m.id);
       if (!c) return null;
@@ -853,4 +880,4 @@ chrome.runtime.onMessage.addListener((m: ToWorker & { to?: string }, sender, rep
 });
 
 /* 테스트(스모크)가 service worker 에서 부른다 — 아이콘 · 단축키를 누를 수 없으므로 */
-Object.assign(self, { __terr: { repairRefs, enableSite, disableSite, toggleRec, command: onCommand, recoverRec, injectOpen, renameGroup, removeGroup, sites, list: commentsOf, all: allComments, note: getNote, settings, addGroup, placeGroup, save, putBlob, get: getComment, jiraSync, jiraSent: sentComments } });
+Object.assign(self, { __terr: { moveToReply: (id: string, target: string) => handle({ t: 'toReply', id, target }, {}), raw: getComment, repairRefs, enableSite, disableSite, toggleRec, command: onCommand, recoverRec, injectOpen, renameGroup, removeGroup, sites, list: commentsOf, all: allComments, note: getNote, settings, addGroup, placeGroup, save, putBlob, get: getComment, jiraSync, jiraSent: sentComments } });

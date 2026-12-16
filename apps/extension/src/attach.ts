@@ -9,6 +9,7 @@
 import type { Annotation, ImageRef } from '@core';
 import { getBlob, putBlob } from './db';
 import { sha256 } from './shared';
+import { canCopy, COPY_ICON, copyPng, flash } from './clip';
 
 export type { ImageRef };
 
@@ -193,6 +194,14 @@ const CSS = `
 .terr-att-img { padding: 0; max-width: 100%; border: 1px solid var(--border, #E7E5E4); border-radius: var(--r-in, 4px); overflow: hidden; background: var(--field, var(--bg-2, #F5F5F4)); cursor: zoom-in; }
 .terr-att-img img { display: block; height: 96px; width: auto; max-width: 100%; object-fit: contain; }
 .terr-att-img.is-big { flex-basis: 100%; cursor: zoom-out; }
+.terr-att-fig { position: relative; display: inline-flex; max-width: 100%; }
+.terr-att-fig.is-big { flex-basis: 100%; }
+.terr-att-fig.is-big .terr-att-img { flex: 1; }
+.terr-att-copy { position: absolute; top: 4px; right: 4px; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 1px solid var(--border, #E7E5E4); border-radius: var(--r-in, 4px); background: var(--bg, #fff); color: var(--text-2, #57534E); cursor: pointer; opacity: .85; }
+.terr-att-copy:hover, .terr-att-copy:focus-visible { opacity: 1; color: var(--accent, #F86517); border-color: var(--accent, #F86517); }
+.terr-att-copy.is-ok { color: #fff; background: var(--accent, #F86517); border-color: transparent; opacity: 1; }
+.terr-att-copy.is-err { color: #fff; background: var(--danger, #dc2626); border-color: transparent; opacity: 1; }
+.terr-att-copy svg { display: block; }
 .terr-att-img.is-big img { height: auto; width: 100%; }
 `;
 const injected = new WeakSet<Root>();
@@ -321,25 +330,55 @@ export function thumbs(refs: readonly ImageRef[], onRemove: (ref: ImageRef) => v
   return box;
 }
 
-/** 붙인 그림 보기 — 보기 창 · 패널 카드. 누르면 크게, 다시 누르면 작게 */
+/** 그림 주소(blob: · data:) → Blob — data: 는 직접 풀어(페이지의 CSP 가 fetch 를 막아도) */
+async function blobOfUrl(u: string): Promise<Blob> {
+  const m = /^data:([^;,]*)(;base64)?,(.*)$/s.exec(u);
+  if (!m) return (await fetch(u)).blob();
+  const raw = m[2] ? atob(m[3]!) : decodeURIComponent(m[3]!);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return new Blob([bytes], { type: m[1] || 'application/octet-stream' });
+}
+
+/** 붙인 그림 보기 — 보기 창 · 패널 카드. 누르면 크게, 다시 누르면 작게. 그림마다 복사 단추(클립보드에 PNG) */
 export function imagesView(refs: readonly ImageRef[] | undefined, root?: Root): HTMLElement {
   if (root) injectAttachCss(root);
   const box = mk('div', 'terr-att-view');
   box.hidden = !refs?.length;
   for (const r of refs ?? []) {
+    const fig = mk('span', 'terr-att-fig');
     const b = mk('button', 'terr-att-img');
     b.type = 'button';
     b.title = r.name ?? '';
     const img = mk('img');
     img.alt = r.name ?? '';
     img.draggable = false;
-    void srcOf(r.sha).then((u) => u && (img.src = u));
+    const src = srcOf(r.sha);
+    void src.then((u) => u && (img.src = u));
     b.onclick = (e) => {
       e.stopPropagation();
-      b.classList.toggle('is-big');
+      fig.classList.toggle('is-big', b.classList.toggle('is-big'));
     };
     b.append(img);
-    box.append(b);
+    fig.append(b);
+    // 복사 — 클립보드에 그림(PNG). 보안 맥락이 아닌 페이지(http)에서는 클립보드가 없어 단추도 없다
+    if (canCopy()) {
+      const c = mk('button', 'terr-att-copy');
+      c.type = 'button';
+      c.title = '그림 복사';
+      c.setAttribute('aria-label', '그림 복사');
+      c.innerHTML = COPY_ICON;
+      c.onclick = (e) => {
+        e.stopPropagation();
+        void copyPng(async () => {
+          const u = await src;
+          if (!u) throw new Error('저장된 그림이 없다');
+          return blobOfUrl(u);
+        }, { sha: r.sha, name: r.name }).then((ok) => flash(c, ok));
+      };
+      fig.append(c);
+    }
+    box.append(fig);
   }
   return box;
 }

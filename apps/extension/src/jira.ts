@@ -13,8 +13,9 @@
  * 한 Comment 의 실패(이슈가 지워짐 · 전환 없음 · 받지 않는 첨부 · 답글 …)는 console.warn('테라리움: …') 에 남기고 그것만 건너뛴다 —
  * 다시 해도 같은 실패(4xx)는 표시를 지워 다시 넣지 않는다. 패널의 한 줄(jiraErr)은 사용자가 할 일이 있을 때(로그인 · 권한 · 연결)만. */
 import type { Reply } from '@core';
+import { boxedPng } from './shotbox';
 import { allComments, commentsOfSite, getBlob, getComment, putComment } from './db';
-import { isRef, groupPath, jiraBase, jiraStore, jiraTokens, mapReady, originOf, setJiraStore, settings, subtree, type ExtComment, type ExtJira, type Group, type JiraErr, type JiraGroupIssue, type JiraMap } from './shared';
+import { isRef, groupPath, jiraBase, jiraStore, jiraTokens, mapReady, originOf, sameSite, setJiraStore, settings, subtree, type ExtComment, type ExtJira, type Group, type JiraErr, type JiraGroupIssue, type JiraMap, type ReplyMedia } from './shared';
 
 type Deploy = 'Cloud' | 'Server';
 
@@ -130,7 +131,7 @@ async function fixOrigin(base: string): Promise<void> {
 }
 
 interface Init {
-  method?: 'GET' | 'POST' | 'PUT';
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
   json?: unknown;
   form?: FormData;
 }
@@ -381,52 +382,38 @@ interface Att {
   name: string;
   blob: Blob;
 }
-/** 찍은 화면 위에 고른 영역 — 내보낸 문서와 같은 붉은 3px 상자, 바깥은 조금 어둡게 */
+/** 찍은 화면 위에 고른 영역 — 내보낸 문서와 같은 붉은 3px 상자, 바깥은 조금 어둡게 (shotbox.ts) */
 async function boxedShot(shot: NonNullable<ExtComment['shot']>): Promise<Blob | null> {
   if (!isRef(shot)) return null;
   const b = await getBlob(shot.sha);
   if (!b) return null;
   if (!shot.box) return b.data;
-  let bmp: ImageBitmap;
   try {
-    bmp = await createImageBitmap(b.data);
+    return await boxedPng(b.data, shot.box);
   } catch (e) {
     // 깨진 그림 — 상자 없이 받은 그대로 올린다
     warn('화면 캡처를 그림으로 읽지 못했다 — 고른 영역 상자 없이 그대로 올린다', shot.sha, b.type, b.data?.size, why(e));
     return b.data;
   }
-  const cv = new OffscreenCanvas(bmp.width, bmp.height);
-  const g = cv.getContext('2d')!;
-  g.drawImage(bmp, 0, 0);
-  const W = bmp.width;
-  const H = bmp.height;
-  bmp.close();
-  const x = shot.box.x * W;
-  const y = shot.box.y * H;
-  const w = shot.box.w * W;
-  const h = shot.box.h * H;
-  g.fillStyle = 'rgba(0,0,0,0.18)';
-  g.fillRect(0, 0, W, Math.max(0, y));
-  g.fillRect(0, y + h, W, Math.max(0, H - y - h));
-  g.fillRect(0, y, Math.max(0, x), h);
-  g.fillRect(x + w, y, Math.max(0, W - x - w), h);
-  const lw = Math.max(3, Math.round(W / 640));
-  g.strokeStyle = '#dc2626';
-  g.lineWidth = lw;
-  g.strokeRect(x - lw / 2, y - lw / 2, w + lw, h + lw);
-  return cv.convertToBlob({ type: 'image/png' });
 }
 const extOf = (type: string) => (type.split('/')[1] ?? 'bin').replace('jpeg', 'jpg').replace(/[^a-z0-9]/g, '') || 'bin';
+/** 그림 · 영상을 가진 것 — Comment, 또는 옮겨 넣은 Comment 의 답글 */
+type Media = Pick<ExtComment, 'shot' | 'clips' | 'images'> & { id: string };
+/** Jira 첨부 이름에 쓸 수 없는 글자(위키 문법 · 경로) → _ */
+const fileSafe = (s: string) => s.replace(/[\\/:*?"<>|!{}[\]^#~]+/g, '_').trim() || 'file';
 /** 올릴 것 — 아직 올리지 않은 것만 (skip 의 sha 는 뺀다). 하나가 깨지거나 읽히지 않아도 나머지는 올린다.
- *  missing — 저장소에 없는 파일 (다시 찾지 않게 부른 곳이 기억한다) */
-async function attachments(c: ExtComment, skip: Set<string>): Promise<{ list: Att[]; missing: string[] }> {
+ *  missing — 저장소에 없는 파일 (다시 찾지 않게 부른 곳이 기억한다). prefix — 파일 이름 앞(답글 첨부가 이슈의 다른 첨부와 겹치지 않게).
+ *  labels — 살펴본 것마다 이름(올리지 못한 것을 댓글에 적을 때) */
+async function attachments(c: Media, skip: Set<string>, prefix = ''): Promise<{ list: Att[]; missing: string[]; labels: Map<string, string> }> {
   const list: Att[] = [];
   const missing: string[] = [];
-  const add = async (sha: string, kind: string, make: () => Promise<Att | null>) => {
+  const labels = new Map<string, string>();
+  const add = async (sha: string, kind: string, label: string, make: () => Promise<Att | null>) => {
     if (skip.has(sha)) return;
+    labels.set(sha, prefix + label);
     try {
       const a = await make();
-      if (a) list.push(a);
+      if (a) list.push({ ...a, name: prefix + a.name });
       else {
         missing.push(sha);
         warn('첨부할 파일이 저장소에 없다 — 빼고 올린다', c.id, kind, sha);
@@ -439,25 +426,27 @@ async function attachments(c: ExtComment, skip: Set<string>): Promise<{ list: At
   // 자리만 있고 파일이 없는 것({ error } — 찍기 · 녹화 실패)은 첨부가 아니다
   const shot = c.shot;
   if (isRef(shot))
-    await add(`shot:${shot.sha}`, '화면 캡처', async () => {
+    await add(`shot:${shot.sha}`, '화면 캡처', '화면캡처.png', async () => {
       const blob = await boxedShot(shot);
       return blob ? { sha: `shot:${shot.sha}`, name: blob.type === 'image/png' ? '화면캡처.png' : `화면캡처.${extOf(blob.type)}`, blob } : null;
     });
   for (const [i, clip] of (c.clips ?? []).entries()) {
     if (!isRef(clip)) continue;
-    await add(clip.sha, '녹화', async () => {
+    const name = `녹화-${i + 1}.${extOf(clip.type)}`;
+    await add(clip.sha, '녹화', name, async () => {
       const b = await getBlob(clip.sha);
-      return b ? { sha: clip.sha, name: `녹화-${i + 1}.${extOf(clip.type)}`, blob: b.data } : null;
+      return b ? { sha: clip.sha, name, blob: b.data } : null;
     });
   }
   for (const [i, img] of (c.images ?? []).entries()) {
     if (!isRef(img)) continue;
-    await add(img.sha, '그림', async () => {
+    const name = prefix ? fileSafe(img.name?.trim() || `그림-${i + 1}.${extOf(img.type)}`) : img.name?.trim() || `그림-${i + 1}.${extOf(img.type)}`;
+    await add(img.sha, '그림', name, async () => {
       const b = await getBlob(img.sha);
-      return b ? { sha: img.sha, name: img.name?.trim() || `그림-${i + 1}.${extOf(img.type)}`, blob: b.data } : null;
+      return b ? { sha: img.sha, name, blob: b.data } : null;
     });
   }
-  return { list, missing };
+  return { list, missing, labels };
 }
 interface Uploaded {
   /** 올린 것 */
@@ -470,10 +459,12 @@ interface Uploaded {
   failed: string[];
   /** 중간에 멈춘 이유(로그인 · 연결 · 이슈 없음 …) — 그 전까지 올린 것은 done 에 있다 */
   err?: unknown;
+  /** 올린 것의 Jira 첨부 id (응답에서 읽은 것만) — 되돌리기가 지운다 */
+  ids: Record<string, string>;
 }
 /** 하나씩 올린다 — 어느 것이 막혔는지 알게. 중간에 막혀도 그때까지 올린 것을 돌려준다(던지지 않는다) */
 async function upload(base: string, d: Deploy, key: string, list: Att[]): Promise<Uploaded> {
-  const res: Uploaded = { done: [], big: [], bad: {}, failed: [] };
+  const res: Uploaded = { done: [], big: [], bad: {}, failed: [], ids: {} };
   for (const a of list) {
     let form: FormData;
     try {
@@ -492,8 +483,12 @@ async function upload(base: string, d: Deploy, key: string, list: Att[]): Promis
       res.err = e;
       break;
     }
-    if (r.ok) res.done.push(a.sha);
-    else if (r.status === 413) {
+    if (r.ok) {
+      res.done.push(a.sha);
+      const got = (await r.json().catch((e: unknown) => void warn('첨부 응답을 읽지 못했다 — 첨부 id 없이 기억한다', key, a.name, why(e)))) as { id?: string | number }[] | undefined;
+      const id = Array.isArray(got) ? got[0]?.id : undefined;
+      if (id != null) res.ids[a.sha] = String(id);
+    } else if (r.status === 413) {
       res.big.push(a.sha);
       res.failed.push(`${a.name} (너무 큼)`);
       warn('첨부가 너무 커서 Jira 가 받지 않는다 — 다시 올리지 않는다', key, a.name, a.blob.size);
@@ -986,29 +981,107 @@ async function pushAttachments(id: string, base: string, d: Deploy): Promise<voi
   const skip = new Set([...(c.jira.att ?? []), ...(c.jira.big ?? []), ...Object.entries(c.jira.attFail ?? {}).filter(([, n]) => n >= TRIES).map(([s]) => s)]);
   const { list, missing } = await attachments(c, skip);
   if (!list.length && !missing.length) return;
-  const up: Uploaded = list.length ? await upload(base, d, c.jira.key, list) : { done: [], big: [], bad: {}, failed: [] };
+  const up: Uploaded = list.length ? await upload(base, d, c.jira.key, list) : { done: [], big: [], bad: {}, failed: [], ids: {} };
   await patchJira(id, (j) => recordUpload(j, up, missing));
   if (up.err) throw up.err;
 }
+
+/** 그림 · 영상 · 제목이 있거나 다른 Comment 를 옮겨 넣은 답글 — 첨부를 이슈에 올리고 위키 문법 댓글(REST v2)로 넣는다 */
+const rich = (r: Reply) => !!(r.shot || r.clips?.length || r.images?.length || r.title || r.from);
+const hasMedia = (r: Reply) => !!(r.shot || r.clips?.length || r.images?.length);
 
 /** Jira 댓글이 없는 답글을 댓글로 — Jira 가 받지 않는 답글(4xx)은 badReplies 에 남겨 다시 넣지 않는다 */
 async function repliesNow(id: string, base: string, d: Deploy): Promise<void> {
   const c = await getComment(id);
   if (!c?.jira || c.jira.gone) return;
   const bad = new Set(c.jira.badReplies ?? []);
-  const todo = c.replies.filter((r) => !r.jira && r.body.trim() && !bad.has(r.id));
+  const todo = c.replies.filter((r) => !r.jira && (r.body.trim() || rich(r)) && !bad.has(r.id));
   for (const r of todo) {
-    const resp = await call(base, `${api(d)}/issue/${enc(c.jira.key)}/comment`, { method: 'POST', json: { body: commentBody(r.body, d) } });
-    if (!resp.ok) {
-      const e = await fail(resp, '댓글').catch((x: unknown) => x);
-      if (!permanent(e)) throw e;
-      warn('Jira 가 답글을 댓글로 받지 않는다 — 다시 넣지 않는다', c.jira.key, r.id, why(e));
-      await patchJira(id, (j) => ({ ...j, badReplies: [...new Set([...(j.badReplies ?? []), r.id])] }));
+    if (rich(r)) {
+      await richReply(id, r, base, d);
       continue;
     }
-    const res = await json<{ id: string }>(resp, '댓글');
-    await patch(id, (x) => ({ ...x, replies: x.replies.map((y) => (y.id === r.id ? { ...y, jira: String(res.id) } : y)) }));
+    const resp = await call(base, `${api(d)}/issue/${enc(c.jira.key)}/comment`, { method: 'POST', json: { body: commentBody(r.body, d) } });
+    if (!(await posted(id, c.jira.key, r, resp))) continue;
   }
+}
+/** 댓글 POST 의 결과 — 받았으면 그 댓글 id 를 답글에. 다시 해도 같은 실패(4xx)면 badReplies 에 두고 false, 다시 해 볼 실패는 던진다 */
+async function posted(id: string, key: string, r: Reply, resp: Response): Promise<boolean> {
+  if (!resp.ok) {
+    const e = await fail(resp, '댓글').catch((x: unknown) => x);
+    if (!permanent(e)) throw e;
+    warn('Jira 가 답글을 댓글로 받지 않는다 — 다시 넣지 않는다', key, r.id, why(e));
+    await patchJira(id, (j) => ({ ...j, badReplies: [...new Set([...(j.badReplies ?? []), r.id])] }));
+    return false;
+  }
+  const res = await json<{ id: string }>(resp, '댓글');
+  await patch(id, (x) => ({ ...x, replies: x.replies.map((y) => (y.id === r.id ? { ...y, jira: String(res.id) } : y)) }));
+  return true;
+}
+
+/* ── 그림 · 영상이 든 답글 → Jira ─────────────────────────────────────
+ * Jira 댓글 자체에는 파일을 붙일 수 없다. 그래서 그 답글의 그림 · 영상을 먼저 이슈의 첨부로 올리고(이름 앞에 답글 id — 이슈의 다른 첨부와 겹치지 않게),
+ * 댓글은 REST v2(위키 문법)로 넣어 그 첨부를 가리킨다 — Cloud · 데이터 센터 모두 v2 댓글 본문은 위키 문법 글이다.
+ *   그림 · 캡처  !이름|thumbnail!  — 댓글 안에 작은 그림으로 보이고 누르면 크게
+ *   영상        [^이름]           — 첨부 링크 (위키의 !영상! 넣기는 Jira 가 "Unable to embed resource" 로 그리지 못한다 — JRACLOUD-65818)
+ * Cloud 의 v3(ADF) 댓글은 첨부를 media 노드로 넣으려면 공개 API 로 얻을 수 없는 Media 파일 id 가 있어야 해 쓰지 않는다.
+ * 올린 것은 replyMedia[답글 id] 에 기억해 다시 올리지 않는다. 너무 큰 것(413) · 받지 않는 것(4xx) · 저장소에 없는 것은 올리지 않고 댓글에 이름을 적는다.
+ * 다시 해 볼 실패(5xx)는 댓글을 미루고 다음 동기화 때 그것만 다시 — TRIES 번이 넘으면 올리지 않은 것으로 적고 댓글을 넣는다 */
+async function richReply(id: string, r: Reply, base: string, d: Deploy): Promise<void> {
+  const c = await getComment(id);
+  if (!c?.jira) return;
+  const key = c.jira.key;
+  const prior: ReplyMedia = c.jira.replyMedia?.[r.id] ?? { up: [], skip: [] };
+  const rec: ReplyMedia = { up: [...prior.up], skip: [...prior.skip], ...(prior.tries ? { tries: prior.tries } : {}) };
+  const save = () => patchJira(id, (j) => ({ ...j, replyMedia: { ...(j.replyMedia ?? {}), [r.id]: rec } }));
+  if (hasMedia(r)) {
+    const seen = new Set([...rec.up, ...rec.skip].map((x) => x.sha));
+    const { list, missing, labels } = await attachments({ id: r.id, shot: r.shot, clips: r.clips, images: r.images }, seen, `r${r.id.replace(/-/g, '').slice(0, 8)}-`);
+    const names = new Map(list.map((a) => [a.sha, a.name]));
+    const nameOf = (sha: string) => names.get(sha) ?? labels.get(sha) ?? sha.slice(0, 12);
+    const up: Uploaded = list.length ? await upload(base, d, key, list) : { done: [], big: [], bad: {}, failed: [], ids: {} };
+    for (const sha of up.done) rec.up.push({ sha, name: nameOf(sha), ...(up.ids[sha] ? { id: up.ids[sha] } : {}) });
+    for (const sha of up.big) rec.skip.push({ sha, name: nameOf(sha), why: '너무 큼' });
+    for (const sha of missing) rec.skip.push({ sha, name: nameOf(sha), why: '저장소에 없음' });
+    const retry: string[] = [];
+    for (const [sha, perm] of Object.entries(up.bad)) {
+      if (perm) rec.skip.push({ sha, name: nameOf(sha), why: 'Jira 가 받지 않음' });
+      else retry.push(sha);
+    }
+    if (up.err) {
+      await save();
+      throw up.err;
+    }
+    if (retry.length) {
+      rec.tries = (rec.tries ?? 0) + 1;
+      if (rec.tries < TRIES) {
+        warn('답글 첨부 일부를 Jira 가 받지 않았다 — 댓글은 다음 동기화 때 (그것만 다시 올린다)', key, r.id, `${rec.tries}/${TRIES}`, retry.map(nameOf).join(', '));
+        return void (await save());
+      }
+      warn(`답글 첨부를 ${TRIES}번 올리지 못했다 — 올리지 않은 것으로 적고 댓글을 넣는다`, key, r.id, retry.map(nameOf).join(', '));
+      for (const sha of retry) rec.skip.push({ sha, name: nameOf(sha), why: 'Jira 가 받지 않음' });
+    }
+    if (rec.skip.length > prior.skip.length) warn('답글 첨부 중 올리지 않은 것 — 댓글에 이름을 적는다', key, r.id, rec.skip.map((x) => `${x.name}(${x.why})`).join(', '));
+    await save();
+  }
+  const resp = await call(base, `/rest/api/2/issue/${enc(key)}/comment`, { method: 'POST', json: { body: wikiReply(r, rec) } });
+  await posted(id, key, r, resp);
+}
+/** 위키 문법의 특별한 글자를 글자 그대로 — 본문이 링크 · 그림 · 매크로로 바뀌지 않게 */
+const wikiText = (s: string) => s.replace(/([\\{}[\]!|])/g, '\\$1');
+/** 그림 · 영상이 든 답글의 Jira 댓글 (REST v2 위키 문법) */
+export function wikiReply(r: Pick<Reply, 'title' | 'body' | 'from' | 'shot' | 'images' | 'clips'>, rec: ReplyMedia): string {
+  const out: string[] = [];
+  if (r.title?.trim()) out.push(`*${wikiText(r.title.trim())}*`);
+  if (r.body.trim()) out.push(wikiText(r.body.trim()));
+  const video = (n: string) => /\.(webm|mp4|mov|mkv|ogv)$/i.test(n);
+  const pics = rec.up.filter((x) => !video(x.name)).map((x) => `!${x.name}|thumbnail!`);
+  const clips = rec.up.filter((x) => video(x.name)).map((x) => `[^${x.name}]`);
+  if (pics.length) out.push(pics.join(' '));
+  if (clips.length) out.push(clips.join('\n'));
+  if (r.from?.jira) out.push(`원래 Jira 이슈: [${r.from.jira.key}|${r.from.jira.url}]`);
+  if (rec.skip.length) out.push(`첨부하지 않은 파일: ${rec.skip.map((x) => `${wikiText(x.name)} (${x.why})`).join(', ')}`);
+  return out.join('\n\n') || ' ';
 }
 
 /** 답글 — 저장하고, 보낸 Comment 면 Jira 댓글로 */
@@ -1017,23 +1090,126 @@ export async function addReply(id: string, body: string, author: string): Promis
   if (!text0) return getComment(id).then((c) => c ?? null);
   const reply: Reply = { id: crypto.randomUUID(), author: author.trim(), at: new Date().toISOString(), body: text0 };
   const next = await patch(id, (c) => ({ ...c, replies: [...c.replies, reply] }));
-  if (next?.jira && !next.jira.gone) {
-    const site = next.jira.site;
-    const base = baseOfIssue(next.jira.url);
-    const tokBefore = viaToken.has(base);
-    void (async () => {
-      try {
-        await locked(id, async () => {
-          await needPermission(base);
-          await repliesNow(id, base, await deployOf(base));
-        });
-        await setErr(site, null);
-      } catch (e) {
-        await settle(id, site, base, e, '답글 → Jira 댓글', tokBefore);
-      }
-    })();
-  }
+  if (next) pushReplies(next, '답글 → Jira 댓글');
   return next;
+}
+
+/** 보낸 Comment 의 답글을 지금 Jira 에 — 기다리지 않는다. 막히면 다음 동기화 때 다시 (원인은 settle 이 남긴다) */
+function pushReplies(c: ExtComment, what: string): void {
+  if (!c.jira || c.jira.gone) return;
+  const site = c.jira.site;
+  const base = baseOfIssue(c.jira.url);
+  const tokBefore = viaToken.has(base);
+  void (async () => {
+    try {
+      await locked(c.id, async () => {
+        await needPermission(base);
+        await repliesNow(c.id, base, await deployOf(base));
+      });
+      await setErr(site, null);
+    } catch (e) {
+      await settle(c.id, site, base, e, what, tokBefore);
+    }
+  })();
+}
+
+/* ── 답글로 넣기 — Comment 하나를 다른 Comment 의 답글로 ──────────────────
+ * 옮긴 Comment 는 지우지 않고 moved 표시만 한다(db.ts 가 목록 · 마커 · 동기화 · 내보내기에서 뺀다) — 번호 자리를 지키고, 되돌리면 그대로 돌아온다.
+ * 그 Comment 의 Jira 이슈는 건드리지 않는다(동기화에서도 빠진다) — 답글의 from 에 키 · 주소를 두어 댓글에 적는다.
+ * 그 Comment 에 달렸던 답글도 따라간다(바로 뒤에, 같은 id) */
+export type MoveResult = { ok: true; reply: string; target: ExtComment; moved: ExtComment } | { error: string };
+export async function moveToReply(id: string, targetId: string, sig: string): Promise<MoveResult> {
+  if (id === targetId) return { error: '같은 Comment 입니다' };
+  const src = await getComment(id);
+  const tgt = await getComment(targetId);
+  if (!src || src.moved) return { error: '옮길 Comment 가 없습니다' };
+  if (!tgt || tgt.moved) return { error: '넣을 Comment 가 없습니다' };
+  if (!sameSite(src.page, tgt.page)) return { error: '다른 사이트의 Comment 입니다' };
+  const clips = (src.clips ?? []).filter(isRef);
+  const images = (src.images ?? []).filter(isRef);
+  const reply: Reply = {
+    id: crypto.randomUUID(),
+    author: src.author?.trim() || sig.trim(),
+    at: src.createdAt,
+    body: src.body,
+    ...(src.title?.trim() ? { title: src.title.trim() } : {}),
+    ...(isRef(src.shot) ? { shot: src.shot } : {}),
+    ...(clips.length ? { clips } : {}),
+    ...(images.length ? { images } : {}),
+    from: { id: src.id, ...(src.jira ? { jira: { key: src.jira.key, url: src.jira.url } } : {}) },
+  };
+  const carried = src.replies.filter((r) => r.body.trim() || rich(r));
+  // 넣을 Comment 의 Jira 일(보내기 · 동기화 · 답글)과 겹치지 않게
+  const target = await locked(targetId, () => patch(targetId, (c) => ({ ...c, replies: [...c.replies, reply, ...carried.filter((r) => !c.replies.some((y) => y.id === r.id))] })));
+  if (!target) return { error: '넣을 Comment 가 없습니다' };
+  const at = new Date().toISOString();
+  const moved = await locked(id, () => patch(id, (c) => ({ ...c, moved: { to: targetId, reply: reply.id, at, ...(carried.length ? { carried: carried.map((r) => r.id) } : {}) } })));
+  if (!moved?.moved) {
+    warn('답글로 넣기 — 넣은 뒤 옮긴 Comment 에 표시하지 못했다(그 사이 지워졌다)', id, targetId, reply.id);
+    return { error: '옮길 Comment 가 없습니다' };
+  }
+  if (target.jira && !target.jira.gone) pushReplies(target, '답글로 넣기 → Jira 댓글 · 첨부');
+  return { ok: true, reply: reply.id, target, moved };
+}
+
+/** 답글로 넣기를 되돌린다 — 넣은 답글(과 따라간 답글)을 걷고 옮긴 Comment 를 그대로 돌려놓는다.
+ *  Jira 에 이미 넣었으면 그 댓글과 올린 첨부를 지운다(못 지우면 남기고, 그 댓글을 다시 답글로 가져오지 않게 dropped 에 둔다) */
+export async function unmoveReply(id: string): Promise<'ok' | 'gone'> {
+  const src = await getComment(id);
+  if (!src?.moved) return 'gone';
+  const { to, reply } = src.moved;
+  const ids = new Set([reply, ...(src.moved.carried ?? [])]);
+  let removed: Reply[] = [];
+  let media: ReplyMedia | undefined;
+  const target = await locked(to, () =>
+    patch(to, (c) => {
+      removed = c.replies.filter((r) => ids.has(r.id));
+      if (!removed.length) return null;
+      const next: ExtComment = { ...c, replies: c.replies.filter((r) => !ids.has(r.id)) };
+      if (c.jira) {
+        media = c.jira.replyMedia?.[reply];
+        const { [reply]: _m, ...rest } = c.jira.replyMedia ?? {};
+        const posted = removed.map((r) => r.jira).filter((x): x is string => !!x);
+        const { replyMedia: _rm, ...j } = c.jira;
+        next.jira = { ...j, ...(Object.keys(rest).length ? { replyMedia: rest } : {}), ...(posted.length ? { dropped: [...new Set([...(c.jira.dropped ?? []), ...posted])] } : {}) };
+      }
+      return next;
+    }),
+  );
+  if (!target) warn('답글로 넣기 되돌리기 — 넣었던 Comment 가 없다(지워졌다). 옮긴 Comment 만 돌려놓는다', id, to);
+  else if (!removed.length) warn('답글로 넣기 되돌리기 — 넣었던 답글이 이미 없다. 옮긴 Comment 만 돌려놓는다', id, to, reply);
+  await locked(id, () =>
+    patch(id, (c) => {
+      const { moved: _m, ...rest } = c;
+      return rest as ExtComment;
+    }),
+  );
+  if (target?.jira && (removed.some((r) => r.jira) || media?.up.some((x) => x.id))) void unpost(target, removed, media);
+  return 'ok';
+}
+/** 되돌린 답글의 Jira 댓글 · 첨부를 지운다 — 못 지운 것은 남기고 원인을 남긴다 */
+async function unpost(c: ExtComment, removed: Reply[], media: ReplyMedia | undefined): Promise<void> {
+  const key = c.jira!.key;
+  const base = baseOfIssue(c.jira!.url);
+  try {
+    await needPermission(base);
+    const d = await deployOf(base);
+    for (const r of removed) {
+      if (!r.jira) continue;
+      const resp = await call(base, `${api(d)}/issue/${enc(key)}/comment/${enc(r.jira)}`, { method: 'DELETE' });
+      if (!resp.ok && resp.status !== 404) warn('되돌린 답글의 Jira 댓글을 지우지 못했다 — Jira 에 남는다(다시 답글로 가져오지는 않는다)', key, r.jira, resp.status);
+    }
+    for (const a of media?.up ?? []) {
+      if (!a.id) {
+        warn('되돌린 답글의 Jira 첨부 — 첨부 id 를 몰라 지우지 못했다', key, a.name);
+        continue;
+      }
+      const resp = await call(base, `${api(d)}/attachment/${enc(a.id)}`, { method: 'DELETE' });
+      if (!resp.ok && resp.status !== 404) warn('되돌린 답글의 Jira 첨부를 지우지 못했다 — Jira 에 남는다', key, a.name, a.id, resp.status);
+    }
+  } catch (e) {
+    warn('되돌린 답글의 Jira 댓글 · 첨부를 지우지 못했다 — Jira 에 남는다', key, why(e));
+  }
 }
 
 /* ── 동기화 — 패널이 보일 때 그 사이트의 보낸 이슈를 JQL 로 (50개씩) ── */
@@ -1200,7 +1376,8 @@ async function pull(id: string, issue: RawIssue, who: string, started: number): 
       }
     }
     // 댓글 → 답글 (Jira 댓글 id 로 한 번만)
-    const have = new Set(next.replies.map((r) => r.jira).filter(Boolean));
+    // 되돌리기로 걷은 답글의 댓글(dropped)은 다시 가져오지 않는다
+    const have = new Set([...next.replies.map((r) => r.jira).filter(Boolean), ...(j.dropped ?? [])]);
     for (const jc of issue.fields.comment?.comments ?? []) {
       if (have.has(String(jc.id))) continue;
       next.replies.push({ id: crypto.randomUUID(), author: jc.author?.displayName || jc.author?.name || 'Jira', at: new Date(jc.created).toISOString(), body: adfText(jc.body).trim(), jira: String(jc.id) });

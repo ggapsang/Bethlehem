@@ -110,7 +110,7 @@ export const extJiraSpecs: Spec[] = [
       // 머리 — 톱니는 테마 동그라미 다음, 오른쪽 끝
       check('머리 — 설정 톱니가 테마 다음 오른쪽 끝', await panel.$eval('#settings', (b) => b.parentElement!.lastElementChild === b && b.previousElementSibling?.id === 'theme' && b.getAttribute('title') === '설정' && !!b.querySelector('svg')));
       const acts = await panel.$$eval(`${card(c1.id)} .acts > *`, (x) => x.map((b) => (b as HTMLElement).getAttribute('aria-label')).join(','));
-      check('카드 줄 — 편집 · 답글 · 그룹 · Jira로 보내기 · 지우기', /^편집,답글,그룹: .+,Jira로 보내기,지우기$/.test(acts), acts);
+      check('카드 줄 — 편집 · 답글 · 답글로 넣기 · 캡처 보기 · 그룹 · Jira로 보내기 · 지우기', /^편집,답글,답글로 넣기,캡처 보기,그룹: .+,Jira로 보내기,지우기$/.test(acts), acts);
 
       // 연결 없는 사이트에서 ✈ → 설정 창, 지금 사이트 새 줄, Jira 주소 칸에 커서
       await panel.click(`${card(c1.id)} .btn.jira`);

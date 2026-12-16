@@ -5,7 +5,7 @@
  * 가짜 Comment 로 문서를 만들고 serializeManna → parseManna 로 되읽어 화면 수 · 그룹 · 쓴 사람(작성자 칸을 채웠을 때 · 비웠을 때) · 버전 · 파일 이름을 본다.
  * 버전은 사용자가 친 그대로(프로그램처럼 저절로 올리지 않는다), 비우면 0.1. */
 import assert from 'node:assert/strict';
-import { parseManna, serializeManna } from '@core';
+import { parseManna, referencedShas, serializeManna } from '@core';
 import { buildLinkDoc, fileNameFor, linkFileName, versionOr, type LinkComment, type LinkInput } from '../apps/extension/src/export';
 
 const PAGE = 'https://example.com/app/list';
@@ -115,6 +115,39 @@ assert.equal(fileNameFor({ title: '목록 화면', page: PAGE, version: '' }), '
   assert.equal(e.screens.length, 1);
   assert.equal(e.screens[0].annotations.length, 0);
   assert.equal(e.meta.groups, undefined);
+}
+
+// 답글로 옮겨 넣은 Comment — 답글의 제목 · 그림 · 영상 · 옮겨 온 이슈가 문서에 그대로, 저장되지 않은 자리({ error })는 빼고, 담을 블롭에 든다
+{
+  const S = (ch: string) => ch.repeat(64);
+  const rc = {
+    ...c('t', ''),
+    replies: [
+      { id: 'r0', author: '김', at: t, body: '글만' },
+      {
+        id: 'r1', author: '이', at: t, body: '옮긴 본문', title: '옮긴 제목',
+        shot: { sha: S('a'), w: 800, h: 500, box: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 } },
+        clips: [{ id: 'k', sha: S('b'), type: 'video/webm', ms: 1000, w: 10, h: 10, author: '', at: t }, { error: '녹화 실패' } as never],
+        images: [{ sha: S('c'), type: 'image/png', w: 1, h: 1, name: '그림.png' }],
+        from: { id: 'old', jira: { key: 'QA-9', url: 'https://example.atlassian.net/browse/QA-9' } },
+      },
+      { id: 'r2', author: '박', at: t, body: '깨진 자리만', shot: { error: '찍기 거절' } as never, images: [{ error: 'x' } as never] },
+    ],
+  } as LinkComment;
+  const doc = buildLinkDoc({ ...input(), comments: [rc, { ...c('m', ''), moved: { to: 't', reply: 'r1', at: t } } as LinkComment] }, t);
+  const [r0, r1, r2] = doc.screens[0].annotations[0]!.replies;
+  assert.deepEqual(r0, { id: 'r0', author: '김', at: t, body: '글만' });
+  assert.equal(r1?.title, '옮긴 제목');
+  assert.deepEqual(r1?.clips?.map((x) => x.sha), [S('b')]);
+  assert.deepEqual(r1?.from, { id: 'old', jira: { key: 'QA-9', url: 'https://example.atlassian.net/browse/QA-9' } });
+  assert.equal(r2?.shot, undefined);
+  assert.equal(r2?.images, undefined);
+  assert.equal((doc.screens[0].annotations[1] as unknown as { moved?: unknown }).moved, undefined);
+  assert.deepEqual(referencedShas(doc), new Set([S('a'), S('b'), S('c')]));
+  const blobs = new Map([S('a'), S('b'), S('c')].map((x) => [x, { enc: 'b64' as const, data: 'AAAA' }]));
+  const back = parseManna(serializeManna(doc, blobs, { js: '', css: '' }));
+  assert.deepEqual(back.doc.screens[0].annotations[0]!.replies[1], r1);
+  assert.equal(back.blobs.size, 3);
 }
 
 console.log('ext-export: 통과');

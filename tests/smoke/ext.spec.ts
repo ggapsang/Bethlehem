@@ -293,7 +293,7 @@ export const extSpecs: Spec[] = [
       // 패널에서 편집
       const card = `.card[data-id="${a.id}"]`;
       const actsIcons = await panel.$$eval(`${card} .acts > *`, (x) => x.map((b) => `${b.className}:${(b as HTMLElement).getAttribute('aria-label')}:${b.textContent!.trim()}:${!!b.querySelector('svg')}`).join('|'));
-      check('카드 줄 — 편집 · 답글 · Jira로 보내기 · 지우기는 아이콘(글 없음), 그룹은 폴더 단추', /^btn ico edit-ico:편집::true\|btn ico reply-ico:답글::true\|btn grp-pick none:그룹 없음:그룹 없음:true\|btn ico jira:Jira로 보내기::true\|btn ico del-ico:지우기::true$/.test(actsIcons) && !(await panel.$(`${card} select`)), actsIcons);
+      check('카드 줄 — 편집 · 답글 · 답글로 넣기 · 캡처 보기(찍은 화면이 있을 때) · Jira로 보내기 · 지우기는 아이콘(글 없음), 그룹은 폴더 단추', /^btn ico edit-ico:편집::true\|btn ico reply-ico:답글::true\|btn ico toreply-ico:답글로 넣기::true\|(btn ico shot-ico:캡처 보기::true\|)?btn grp-pick none:그룹 없음:그룹 없음:true\|btn ico jira:Jira로 보내기::true\|btn ico del-ico:지우기::true$/.test(actsIcons) && !(await panel.$(`${card} select`)), actsIcons);
       await panel.click(`${card} .edit-ico`);
       await panel.fill(`${card} textarea`, '패널에서 고친 글');
       await panel.click(`${card} button:has-text("저장")`);

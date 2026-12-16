@@ -521,10 +521,30 @@ function refreshView(): void {
   if (JSON.stringify(c) !== JSON.stringify(shown)) void view(c, noOf(c, i));
 }
 
-function select(id: string): void {
+/** 패널이 카드를 눌러 연다 — 페이지에서 대상 요소를 찾았는지 돌려준다(못 찾으면 패널이 달 때 찍은 화면을 연다) */
+type Selected = { found: boolean; why?: string };
+function select(id: string): Selected {
   const i = list.findIndex((c) => c.id === id);
-  if (i >= 0) void view(list[i], noOf(list[i], i));
-  else console.warn('테라리움: 고른 Comment 가 이 링크의 목록에 없다', { id, page, comments: list.length });
+  if (i < 0) {
+    console.warn('테라리움: 고른 Comment 가 이 링크의 목록에 없다', { id, page, comments: list.length });
+    return { found: false, why: '이 페이지의 목록에 없음' };
+  }
+  const c = list[i]!;
+  // 대상 요소 — 찾아 둔 것이 그대로면 그것, 아니면 지금 다시 찾는다(마커는 1초에 한 번만 다시 찾는다)
+  let found_ = true;
+  if (c.anchor) {
+    const t = found.get(c.id);
+    if (!t || !t.isConnected || !stillMatches(c.anchor.fp, t)) {
+      const m = resolve(document, c.anchor.fp);
+      if (m) found.set(c.id, m.el);
+      else {
+        found.delete(c.id);
+        found_ = false;
+      }
+    }
+  }
+  void view(c, noOf(c, i));
+  return found_ ? { found: true } : { found: false, why: `대상 요소를 찾지 못함 (${c.anchor!.fp.selector})` };
 }
 
 /** 요소를 찾아 마커를 놓는다 — 이미 찾은 요소가 그대로면 그대로, 아니면 다시 찾기(1초에 한 번) */
@@ -730,10 +750,7 @@ function popState(): { fields: string[]; buttons: { text: string; x: number; y: 
 const onMsg = (m: ToContent, _s: unknown, reply: (r: unknown) => void) => {
   // 지금 상태 — 패널 · 스모크가 묻는다 (보이는 마커 수 · 피커 · 녹화)
   if (m.t === 'state') return void reply({ page, comments: list.length, markers: [...markEls.values()].filter((e) => e.style.display === 'flex').length, picker, rec: !!rec, keys: keysOn, hover: hoverBox.style.display === 'block', drag: dragBox.style.display === 'block', pop: !!pop, pops: layer.querySelectorAll('.pop').length, layer: Array.from(layer.children, (c) => c.className), vw: innerWidth, vh: innerHeight, dpr: devicePixelRatio, ...popState() });
-  if (m.t === 'select') {
-    select(m.id);
-    return void reply(true);
-  }
+  if (m.t === 'select') return void reply(select(m.id));
   if (m.t === 'picker') {
     setPicker(m.on ?? !picker);
     return void reply(true);

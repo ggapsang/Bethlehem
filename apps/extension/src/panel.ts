@@ -8,10 +8,13 @@
  *     지금 탭과 다른 경로에 단 카드는 그 경로를 작게 보이고, 누르면 그 주소로 간다
  *   - ＋ Comment — 피커 없이 화면 전체에 다는 Comment (화면을 찍지 않는다 — 비어 있는 Comment)
  *   - 메모 · 카드는 접을 수 있다 (링크마다 기억 — fold.ts)
- *   - 카드 · 그룹을 끌어 옮긴다 — 담는 곳(맨 위 · 그룹)마다 카드와 그룹이 섞인 한 줄 차례 (번호는 그대로 — order.ts) */
+ *   - 카드 · 그룹을 끌어 옮긴다 — 담는 곳(맨 위 · 그룹)마다 카드와 그룹이 섞인 한 줄 차례 (번호는 그대로 — order.ts)
+ *   - 답글로 넣기 — 카드의 ↳ 를 누르고 넣을 카드를 누르면 그 Comment 가 그 카드의 답글이 된다(그림 · 영상 · 캡처째로). Esc · 취소로 그만, Ctrl+Z 로 되돌린다
+ *   - 캡처 보기 — 찍은 화면이 있는 카드의 단추, 또는 카드를 눌렀는데 페이지에서 대상을 찾지 못할 때(media-ui.ts). 그림 · 영상 복사(clip.ts) */
 import { imageField, imagesView } from './attach';
 import { cancelled, displayRecording, startDisplay, stopDisplay } from './display';
-import { commentsOfSite, getBlob } from './db';
+import { commentsOfSite, getBlob, numbersOfSite } from './db';
+import { clipBar, closeShot, openShot, shotButton, shotOpen } from './media-ui';
 import { exportLink, fileNameFor, lastVersion, recordVersion, versionOr } from './export';
 import { forgetHandle, getHandle, pickFile, picker, setHandle, writable, writeFile, type FileHandle } from './files';
 import { foldedOf, setFolded } from './fold';
@@ -20,7 +23,7 @@ import { cardButtons, closePop, groupButton, initJira, JIRA_VIS_OFF, JIRA_VIS_ON
 import { flushMemos, foldMemos, memosOf, mountMemos } from './memos';
 import { arrange, layoutOf, orderOf, sameItem, setLayout, sortBy, type Item } from './order';
 import { initUndo } from './undo-key';
-import { CHECK_OFF, CHECK_ON, groupPath, originOf, pageKey, sameSite, subtree, setShowDone, settings, showDoneOf, shortUrl, type ExtComment, type Group, type RecDisplay, type RecState, type Settings, type ToContent, type ToWorker } from './shared';
+import { CHECK_OFF, CHECK_ON, groupPath, isRef, originOf, pageKey, sameSite, subtree, setShowDone, settings, showDoneOf, shortUrl, type ExtComment, type Group, type RecDisplay, type RecState, type Settings, type ToContent, type ToWorker } from './shared';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const send = <T = unknown>(m: ToWorker): Promise<T> => chrome.runtime.sendMessage(m);
@@ -61,6 +64,10 @@ let s: Settings = { sites: [], groups: [], sig: '' };
 let editing: string | null = null; // 편집 중인 Comment 카드
 /** 답글을 쓰는 중인 Comment 카드 */
 let replying: string | null = null;
+/** 답글로 넣기 — 옮길 Comment. 있으면 다른 카드를 눌러 넣을 곳을 고르는 중 */
+let moving: string | null = null;
+/** 답글로 넣을 Comment 의 번호 · 이름 — 고르는 줄과 알림에 */
+let movingLabel = '';
 /** 이름을 받는 중 — null: 맨 위에 새 그룹, 그룹 id: 그 안에 새 그룹. namingSite = 그 사이트(다른 사이트로 갔다 와도 그대로) */
 let naming: string | null | undefined;
 let namingSite = '';
@@ -216,6 +223,8 @@ async function render(): Promise<void> {
     // 다른 사이트 — 메뉴 · 선택은 닫는다. 쓰는 중인 칸(편집 · 답글 · 그룹 이름)은 그대로 둔다: 돌아오면 친 글 그대로 보인다
     if (!batch) endSelect();
     anchor = null;
+    moving = null;
+    closeShot();
     closeGroupMenu();
     closePop();
     $('c-form').hidden = true;
@@ -260,7 +269,14 @@ async function render(): Promise<void> {
   used = new Set();
   const groups = groupsHere();
   const known = new Set(groups.map((g) => g.id));
-  const no = new Map(list.map((c, i) => [c.id, i + 1]));
+  // 번호 — 사이트의 단 차례. 답글로 옮긴 Comment 의 번호는 비워 둔다(다른 Comment 가 이어받지 않는다)
+  const no = await numbersOfSite(page).catch(or('번호를 읽지 못함 — 목록 차례로', new Map(list.map((c, i) => [c.id, i + 1]))));
+  if (my !== seq) return;
+  if (moving && !list.some((c) => c.id === moving)) {
+    warn('답글로 넣기 — 옮길 Comment 가 목록에 없다(지워졌다 · 다른 사이트) — 고르기를 그만둔다', moving);
+    moving = null;
+  }
+  showMove();
   homeOf = new Map(list.map((c) => [c.id, c.group && known.has(c.group) ? c.group : undefined]));
   const upOf = (g: Group) => (g.parent && known.has(g.parent) ? g.parent : undefined);
   // 섞인 차례 — 저장된 것이 없으면 그룹 먼저, 카드는 예전 차례(order) 그대로
@@ -467,6 +483,16 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
   const isFolded = folded.has(c.id) && editing !== c.id;
   cardEl.classList.toggle('is-folded', isFolded);
   cardEl.classList.toggle('is-done', !!c.done);
+  if (moving) {
+    // 답글로 넣기 — 옮길 카드는 표시만, 나머지는 누르면 거기에 넣는다(키보드로는 Tab · Enter)
+    cardEl.classList.toggle('is-src', moving === c.id);
+    if (moving !== c.id) {
+      cardEl.classList.add('is-target');
+      cardEl.tabIndex = 0;
+      cardEl.setAttribute('role', 'button');
+      cardEl.setAttribute('aria-label', `#${n} 에 답글로 넣기`);
+    }
+  }
   const head = el('div', 'card-head');
   // 번호 태그 — 쉐브론 + 번호. 누르면 접고 편다 (머리 줄의 나머지는 페이지에서 그 Comment 를 연다)
   const fold = foldTag(String(n), !isFolded);
@@ -548,8 +574,7 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
   head.onclick = (e) => {
     if (e.shiftKey) return shiftPick(c.id);
     anchor = c.id;
-    // 페이지에 content script 가 없으면(켜지 않은 사이트 · 확장을 다시 불러온 뒤의 옛 탭) 받는 것이 없다
-    void toTab({ t: 'select', id: c.id }).catch((e: Error) => warn('카드 — 페이지에서 Comment 를 열지 못함', c.id, tab?.id ?? null, tab?.url ?? '', e));
+    void openOnPage(c, n);
   };
   draggableCard(cardEl, c.id);
   if (isFolded) {
@@ -572,19 +597,43 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
   if (c.body) cardEl.append(el('div', 'body', c.body));
   if (c.images?.length) cardEl.append(imagesView(c.images, document));
   // 달 때 찍은 화면(shot)은 저장 · 내보내기에만 — 패널에는 보이지 않는다
-  for (const clip of c.clips ?? []) {
+  for (const [i, clip] of (c.clips ?? []).entries()) {
     const v = await mediaNode('video', clip.sha, my);
     if (!v) continue;
-    cardEl.append(v, el('div', 'meta', `${(clip.ms / 1000).toFixed(1)}초 · ${clip.w}×${clip.h}`));
+    cardEl.append(v, clipBar(clip, v, `테라리움-${n}-녹화-${i + 1}`));
   }
   // 답글 — 보낸 Comment 면 Jira 댓글과 오간다
   if (c.replies.length) {
     const rs = el('div', 'replies');
     for (const r of c.replies) {
       const it = el('div', 'reply');
+      it.dataset.id = r.id;
       const m = el('div', 'meta', [r.author, when(r.at)].filter(Boolean).join(' · '));
       if (r.jira) m.append(el('span', 'r-jira', 'Jira'));
-      it.append(m, el('div', 'body', r.body));
+      // 옮겨 넣은 Comment 의 Jira 이슈(그 이슈는 그대로 있다)
+      if (r.from?.jira) {
+        const k = el('a', 'r-from', r.from.jira.key);
+        k.href = r.from.jira.url;
+        k.target = '_blank';
+        k.title = r.from.jira.url;
+        m.append(k);
+      }
+      it.append(m);
+      if (r.title) it.append(el('div', 'r-title', r.title));
+      it.append(el('div', 'body', r.body));
+      // 옮겨 넣은 Comment 의 그림 · 캡처 · 영상 — 카드와 같은 모양(캡처는 단추로 연다)
+      if (r.images?.length) it.append(imagesView(r.images.filter(isRef), document));
+      if (isRef(r.shot)) {
+        const shot = r.shot;
+        const row = el('div', 'r-media');
+        row.append(shotButton(shot, () => `#${n} 답글${r.title ? ` · ${r.title}` : ''}`), el('span', 'meta', '캡처'));
+        it.append(row);
+      }
+      for (const [i, clip] of (r.clips ?? []).filter(isRef).entries()) {
+        const v = await mediaNode('video', clip.sha, my);
+        if (!v) continue;
+        it.append(v, clipBar(clip, v, `테라리움-${n}-답글-녹화-${i + 1}`));
+      }
       rs.append(it);
     }
     cardEl.append(rs);
@@ -611,7 +660,14 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
   move.innerHTML = FOLDER14 + CARET;
   move.insertBefore(el('span', 'gp-n', cur ? (groups.find((g) => g.id === cur)?.name ?? '') : '그룹 없음'), move.lastChild);
   const del = iconButton('btn ico del-ico', '지우기', TRASH);
-  acts.append(edit, reply, move, ...cardButtons(c, n), del);
+  const toReply = iconButton('btn ico toreply-ico', '답글로 넣기', TO_REPLY);
+  // 찍은 화면 — 카드에는 그림을 두지 않고(패널 자리) 단추로 연다
+  const shot = isRef(c.shot) ? shotButton(c.shot, () => `#${n}${c.title ? ` ${c.title}` : ''}`) : null;
+  acts.append(edit, reply, toReply, ...(shot ? [shot] : []), move, ...cardButtons(c, n), del);
+  toReply.onclick = (e) => {
+    e.stopPropagation();
+    startMove(c, n);
+  };
   if (st) cardEl.append(statusLine(st));
   cardEl.append(acts);
   edit.onclick = () => ((editing = c.id), void render());
@@ -628,6 +684,95 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
   };
   return cardEl;
 }
+
+/** 카드를 눌렀다 — 페이지에서 그 Comment 를 연다. 찍은 화면이 있는 Comment 인데 페이지에서 대상을 볼 수 없으면(다른 페이지 ·
+ *  요소를 찾지 못함 · 페이지에 테라리움이 없다) 캡처 보기를 연다 — 화면이 바뀌어도 달 때의 화면은 늘 보인다 */
+async function openOnPage(c: ExtComment, n: number): Promise<void> {
+  const shot = isRef(c.shot) ? c.shot : null;
+  const title = `#${n}${c.title ? ` ${c.title}` : ''}`;
+  if (shot && c.page !== here) return openShot(shot, title, `다른 페이지에 단 Comment — 지금 ${here || '(웹 페이지 아님)'}, 단 곳 ${c.page}`);
+  let r: unknown;
+  try {
+    r = await toTab({ t: 'select', id: c.id });
+  } catch (e) {
+    // 페이지에 content script 가 없으면(켜지 않은 사이트 · 확장을 다시 불러온 뒤의 옛 탭) 받는 것이 없다
+    warn('카드 — 페이지에서 Comment 를 열지 못함', c.id, tab?.id ?? null, tab?.url ?? '', e);
+    if (shot) await openShot(shot, title, '페이지에 테라리움이 답하지 않는다(content script 없음)');
+    return;
+  }
+  const res = r && typeof r === 'object' ? (r as { found?: boolean; why?: string }) : null;
+  if (shot && res?.found === false) await openShot(shot, title, `페이지에서 대상을 찾지 못함 — ${res.why ?? ''}`);
+}
+
+/* ── 답글로 넣기 — 옮길 카드에서 시작해 넣을 카드를 누른다 ───────────────── */
+function startMove(c: ExtComment, n: number): void {
+  if (batch) return;
+  if (selecting) endSelect();
+  closeGroupMenu();
+  closePop();
+  moving = c.id;
+  movingLabel = `#${n}${c.title ? ` ${c.title}` : ''}`;
+  void render();
+}
+function endMove(): void {
+  if (!moving) return;
+  moving = null;
+  void render();
+}
+/** 고르는 줄 — 지금 무엇을 옮기는지와 취소 */
+function showMove(): void {
+  $('list').classList.toggle('is-moving', !!moving);
+  const bar = $('move-bar');
+  bar.hidden = !moving;
+  if (moving) bar.querySelector('.mv-text')!.textContent = `${movingLabel} — 넣을 Comment 를 누릅니다`;
+}
+let moveBusy = false;
+async function moveTo(target: string): Promise<void> {
+  const src = moving;
+  if (!src || moveBusy || target === src) return;
+  moveBusy = true;
+  const label = movingLabel;
+  const tno = document.querySelector<HTMLElement>(`.card[data-id="${CSS.escape(target)}"] .tagb .no`)?.textContent ?? '';
+  const r = await call<{ ok: true; reply: string }>({ t: 'toReply', id: src, target }, '답글로 넣기');
+  moveBusy = false;
+  if ('error' in r) return say(`답글로 넣지 못했습니다 — ${r.error}`, true);
+  moving = null;
+  const text = `${label.split(' ')[0]} 을 #${tno} 의 답글로 넣었습니다`;
+  say(text);
+  setTimeout(() => $('msg').textContent === text && say(''), 4000);
+  await render();
+}
+$('move-x').onclick = () => endMove();
+// 고르는 중 — 카드를 누르면(어디를 누르든) 넣는다. 그룹 머리는 그대로(접힌 그룹을 펴서 고른다)
+$('list').addEventListener(
+  'click',
+  (e) => {
+    if (!moving) return;
+    const cardEl = (e.target as Element).closest?.<HTMLElement>('.card');
+    if (!cardEl) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (cardEl.dataset.id && cardEl.dataset.id !== moving) void moveTo(cardEl.dataset.id);
+  },
+  true,
+);
+$('list').addEventListener('keydown', (e) => {
+  if (!moving || e.key !== 'Enter') return;
+  const cardEl = (e.target as Element).closest?.<HTMLElement>('.card.is-target');
+  if (!cardEl || cardEl !== e.target) return;
+  e.preventDefault();
+  if (cardEl.dataset.id) void moveTo(cardEl.dataset.id);
+});
+addEventListener(
+  'keydown',
+  (e) => {
+    if (!moving || e.key !== 'Escape' || shotOpen()) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    endMove();
+  },
+  true,
+);
 
 /** 답글 칸 — 한 번에 하나만 보낸다(두 번 눌러도 · Ctrl+Enter 연타도 한 번). 보내지 못하면 칸 · 글을 그대로 */
 function replyBox(c: ExtComment): HTMLElement {
@@ -674,6 +819,8 @@ function replyBox(c: ExtComment): HTMLElement {
 const svg = (size: number, body: string) => `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 const PENCIL = svg(16, '<path d="M10.5 2.5l3 3L6 13H3v-3z"/><path d="M9 4l3 3"/>');
 const BUBBLE = svg(16, '<path d="M2.5 4a1.5 1.5 0 0 1 1.5-1.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H7l-3 2.5V11a1.5 1.5 0 0 1-1.5-1.5z"/><path d="M5.5 6.75h5"/>');
+/** 답글로 넣기 — 아래로 꺾여 들어가는 화살표 */
+const TO_REPLY = svg(16, '<path d="M3.5 2.5v4.5A2.5 2.5 0 0 0 6 9.5h7"/><path d="M10 6.5l3 3-3 3"/>');
 const TRASH = svg(16, '<path d="M2.5 4h11"/><path d="M6 4V2.5h4V4"/><path d="M4 4l.7 9.5h6.6L12 4"/><path d="M6.7 6.5v4.5M9.3 6.5v4.5"/>');
 const FOLDER = '<path d="M1.75 4.25v8.5h12.5v-7H8L6.5 4.25z"/>';
 const FOLDER14 = svg(14, FOLDER);

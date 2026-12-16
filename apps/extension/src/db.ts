@@ -39,6 +39,8 @@ async function store(name: StoreName, mode: IDBTransactionMode): Promise<IDBObje
   return (await open()).transaction(name, mode).objectStore(name);
 }
 const byTime = (a: ExtComment, b: ExtComment) => a.createdAt.localeCompare(b.createdAt);
+/** 답글로 옮긴 Comment(moved) — 저장소에는 남지만(번호 자리 · 되돌리기) 목록 · 마커 · 동기화 · 내보내기에는 없다 */
+const live = (c: ExtComment) => !c.moved;
 
 export async function putComment(c: ExtComment): Promise<void> {
   await req((await store('comments', 'readwrite')).put(c));
@@ -52,13 +54,21 @@ export async function deleteComment(id: string): Promise<void> {
 /** 그 페이지의 Comment — 단 차례대로 (번호 = 차례) */
 export async function commentsOf(page: string): Promise<ExtComment[]> {
   const list = await req((await store('comments', 'readonly')).index('page').getAll(page));
-  return (list as ExtComment[]).sort(byTime);
+  return (list as ExtComment[]).filter(live).sort(byTime);
 }
 /** 그 사이트(origin)의 Comment 모두 — 어느 링크에 달았든. 단 차례대로 (번호 = 차례) */
 export async function commentsOfSite(origin: string): Promise<ExtComment[]> {
   return (await allComments()).filter((c) => sameSite(c.page, origin));
 }
 export async function allComments(): Promise<ExtComment[]> {
+  return (await everything()).filter(live);
+}
+/** 번호 — 그 사이트의 단 차례. 답글로 옮긴 Comment 도 제 자리를 지킨다(그 번호를 다른 Comment 가 이어받지 않는다) */
+export async function numbersOfSite(origin: string): Promise<Map<string, number>> {
+  const all = (await everything()).filter((c) => sameSite(c.page, origin));
+  return new Map(all.map((c, i) => [c.id, i + 1]));
+}
+async function everything(): Promise<ExtComment[]> {
   return ((await req((await store('comments', 'readonly')).getAll())) as ExtComment[]).sort(byTime);
 }
 

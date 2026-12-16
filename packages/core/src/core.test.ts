@@ -171,6 +171,52 @@ describe('manna-file', () => {
     expect(await decodeBlob(back.blobs.get(sha)!)).toEqual(big);
   });
 
+  it('답글의 그림 · 영상(옮겨 넣은 Comment) — 블롭까지 담기고 다시 읽으면 같다', async () => {
+    const doc = newDoc('답글 그림');
+    const shot = enc.encode('jpeg-shot');
+    const clip = enc.encode('webm-clip');
+    const img = enc.encode('png-img');
+    const [sShot, sClip, sImg] = await Promise.all([sha256(shot), sha256(clip), sha256(img)]);
+    const blobs: BlobStore = new Map([
+      [sShot, await encodeBlob(shot, 'b64')],
+      [sClip, await encodeBlob(clip, 'b64')],
+      [sImg, await encodeBlob(img, 'b64')],
+    ]);
+    const a = annotation({
+      replies: [
+        { id: 'r0', author: '갑', at: '2026-12-01T00:00:00.000Z', body: '예전 답글 — 그림 없음' },
+        {
+          id: 'r1', author: '을', at: '2026-12-02T00:00:00.000Z', body: '옮긴 Comment', title: '옮긴 제목',
+          shot: { sha: sShot, w: 800, h: 500, box: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 } },
+          clips: [{ id: 'k', sha: sClip, type: 'video/webm', ms: 1200, w: 640, h: 360, author: '', at: '2026-12-02T00:00:00.000Z' }],
+          images: [{ sha: sImg, type: 'image/png', w: 10, h: 10, name: '그림.png' }],
+          from: { id: 'old-c', jira: { key: 'QA-1', url: 'https://x.atlassian.net/browse/QA-1' } },
+        },
+      ],
+    });
+    doc.screens.push({ id: 'S', title: 's', notes: '', annotations: [a], versions: [] });
+    expect(referencedShas(doc)).toEqual(new Set([sShot, sClip, sImg]));
+    const back = parseManna(serializeManna(doc, blobs, { js: '', css: '' }));
+    expect(back.doc).toEqual(doc);
+    expect(new Set(back.blobs.keys())).toEqual(new Set([sShot, sClip, sImg]));
+    expect(dec.decode(await decodeBlob(back.blobs.get(sClip)!))).toBe('webm-clip');
+    // 답글의 블롭이 없으면 저장을 멈춘다 — 내보내는 쪽(확장 export.ts)이 먼저 그 자리를 뺀다
+    blobs.delete(sImg);
+    expect(() => serializeManna(doc, blobs, { js: '', css: '' })).toThrow(/블롭이 없습니다/);
+  });
+
+  it('예전 문서 — 답글에 그림 · 영상 칸이 없어도 그대로 읽히고 다시 써도 같다', () => {
+    const doc = newDoc('예전');
+    doc.screens.push({ id: 'S', title: 's', notes: '', annotations: [annotation({ replies: [{ id: 'r', author: '갑', at: '2026-01-01T00:00:00.000Z', body: '글만' }] })], versions: [] });
+    const html = serializeManna(doc, new Map(), { js: '', css: '' });
+    // 예전 형식 그대로 — 답글에 새 칸이 생기지 않는다
+    expect(html).toContain('"replies":[{"id":"r","author":"갑","at":"2026-01-01T00:00:00.000Z","body":"글만"}]');
+    const back = parseManna(html);
+    expect(back.doc).toEqual(doc);
+    expect(back.doc.screens[0]!.annotations[0]!.replies[0]).not.toHaveProperty('shot');
+    expect(referencedShas(back.doc).size).toBe(0);
+  });
+
   it('없는 블롭을 참조하면 저장을 멈춘다', () => {
     const doc = newDoc();
     doc.screens.push({ id: 'S', title: 's', notes: '', annotations: [], versions: [V1('nope')] });
@@ -277,6 +323,19 @@ describe('merge', () => {
     mergeDoc(base, inc, new Map(), new Map());
     expect(base.meta.groups).toEqual([{ id: 'g0', name: 'holding', collapsed: true }, { id: 'g1', name: '나중에' }]);
     expect(base.screens[0].annotations[0].group).toBe('g1');
+  });
+
+  it('회신본의 답글 그림 · 영상 — 답글과 블롭을 함께 가져온다', async () => {
+    const { mergeDoc } = await import('./merge');
+    const base = mk();
+    const inc: MannaDoc = JSON.parse(JSON.stringify(base));
+    inc.origin = { by: '수신자', at: '2026-10-02T00:00:00.000Z', baseUpdatedAt: base.meta.updatedAt };
+    inc.screens[0].annotations[0].replies.push({ id: 'rm', author: '수신자', at: '2026-10-02T00:00:00.000Z', body: '그림 답글', images: [{ sha: 'a'.repeat(64), type: 'image/png', w: 1, h: 1 }], shot: { sha: 'b'.repeat(64), w: 1, h: 1 } });
+    const baseBlobs: BlobStore = new Map();
+    const incBlobs: BlobStore = new Map([['a'.repeat(64), { enc: 'b64', data: 'AAAA' }], ['b'.repeat(64), { enc: 'b64', data: 'BBBB' }]]);
+    mergeDoc(base, inc, baseBlobs, incBlobs);
+    expect(base.screens[0].annotations[0].replies.at(-1)!.images![0]!.sha).toBe('a'.repeat(64));
+    expect(new Set(baseBlobs.keys())).toEqual(new Set(['a'.repeat(64), 'b'.repeat(64)]));
   });
 
   it('양쪽이 고쳤으면 원본을 두고 회신본 본문을 답글로 남긴다', async () => {

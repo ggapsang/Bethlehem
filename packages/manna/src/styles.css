@@ -503,6 +503,17 @@ button.cgroup-toggle:hover { background: var(--bg-hover); color: var(--text-prim
 .reply { display: flex; flex-direction: column; gap: var(--unit-0-5); }
 .reply-meta { color: var(--text-tertiary); font-size: var(--text-xs); padding-left: var(--unit-1); }
 .reply-box { display: flex; flex-direction: column; gap: var(--unit-2); }
+.reply-jira { color: inherit; }
+.reply-title { font-weight: 600; padding-left: var(--unit-1); }
+/* 답글로 옮겨 넣은 Comment 의 그림 · 영상 — Comment 와 같은 모양 */
+.reply-media { display: flex; flex-direction: column; gap: var(--unit-2); padding-left: var(--unit-1); }
+.reply-shot { padding: 0; border: 1px solid var(--border); border-radius: var(--unit-1-5); background: var(--bg-hover); overflow: hidden; cursor: zoom-in; align-self: flex-start; max-width: 100%; }
+.reply-shot-frame { position: relative; display: block; height: 120px; max-width: 100%; }
+.reply-shot-frame img { display: block; width: 100%; height: 100%; object-fit: fill; }
+.reply-shot-box { position: absolute; border: 2px solid var(--accent); box-shadow: 0 0 0 9999px rgb(12 10 9 / 0.25); border-radius: var(--unit-0-5); pointer-events: none; }
+.reply-shot.is-big { align-self: stretch; cursor: zoom-out; }
+.reply-media .clip { max-width: min(100%, 520px); }
+.reply-shot.is-big .reply-shot-frame { height: auto; width: 100%; }
 .clip { margin: 0; display: flex; flex-direction: column; gap: var(--unit-1); }
 .clip video { width: 100%; border-radius: var(--unit-1-5); background: var(--black); display: block; }
 .clip-missing { padding: var(--unit-4); text-align: center; background: var(--bg-hover); border-radius: var(--unit-1-5); }

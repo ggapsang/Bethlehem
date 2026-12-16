@@ -173,6 +173,17 @@ export interface Reply {
   body: string;
   /** Jira 댓글 id — 크롬 확장이 이 답글을 Jira 댓글로 올렸거나 Jira 댓글을 답글로 가져왔을 때. 같은 댓글을 두 번 넣지 않는다 */
   jira?: string;
+  /* 아래는 다른 Comment 를 답글로 옮겨 넣었을 때(크롬 확장의 "답글로 넣기") — 없어도 된다. 예전 답글에는 없다 */
+  /** 옮긴 Comment 의 제목 */
+  title?: string;
+  /** 옮긴 Comment 의 달 때 찍은 화면 — Annotation.shot 과 같다 */
+  shot?: Shot;
+  /** 옮긴 Comment 의 녹화 클립 — Annotation.clips 와 같다 */
+  clips?: Clip[];
+  /** 옮긴 Comment 의 붙인 그림 — Annotation.images 와 같다 */
+  images?: ImageRef[];
+  /** 옮겨 온 Comment — 그 id 와, 그것을 Jira 로 보냈었다면 그 이슈 */
+  from?: { id: string; jira?: { key: string; url: string } };
 }
 
 /** 이 Comment 로 만든 Jira 이슈 (크롬 확장의 Jira 연동). 없어도 된다 — 문서는 키 · 주소만 보인다 */

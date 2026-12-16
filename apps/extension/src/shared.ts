@@ -13,6 +13,9 @@ export interface ExtComment extends Annotation {
   url: string;
   /** 달 때의 페이지 제목 */
   pageTitle?: string;
+  /** 다른 Comment 의 답글로 옮겼다("답글로 넣기") — to = 그 Comment, reply = 만든 답글 id. 저장소에는 그대로 남아 번호 자리를 지키고 되돌리기(Ctrl+Z)로 돌아온다.
+   *  목록 · 마커 · 동기화 · 내보내기에는 없다 (db.ts) */
+  moved?: { to: string; reply: string; at: string; carried?: string[] };
 }
 
 /** Comment 에 둔 Jira 이슈 — 문서에 들어가는 것(JiraLink) + 확장만 쓰는 동기화 표시 */
@@ -33,9 +36,21 @@ export interface ExtJira extends JiraLink {
   attFail?: Record<string, number>;
   /** Jira 가 댓글로 받지 않은(4xx) 답글 id — 다시 넣지 않는다 */
   badReplies?: string[];
+  /** 그림 · 영상이 든 답글(옮겨 넣은 Comment)을 Jira 댓글로 넣을 때 — 답글 id 마다 올린 첨부(sha · Jira 파일 이름 · 첨부 id)와 올리지 않을 것(너무 큼 · 받지 않음 · 저장소에 없음).
+   *  올린 것은 다시 올리지 않고, 댓글을 넣은 뒤에도 남긴다 */
+  replyMedia?: Record<string, ReplyMedia>;
+  /** 되돌리기로 걷은 답글의 Jira 댓글 id — Jira 에서 지우지 못했어도 다시 답글로 가져오지 않는다 */
+  dropped?: string[];
   /** 완료를 Jira 상태로 넣을 수 없었다(전환 없음 · 전환 화면에 필요한 칸 …) — 그때의 Jira 상태 분류.
    *  Jira 상태 분류가 이것에서 바뀔 때까지 로컬 완료를 Jira 로 덮지 않는다 */
   doneHold?: string;
+}
+
+/** 답글 하나의 Jira 첨부 — up: 올린 것, skip: 올리지 않을 것(까닭), tries: 다시 해 볼 실패(5xx · 연결)가 난 횟수 */
+export interface ReplyMedia {
+  up: { sha: string; name: string; id?: string }[];
+  skip: { sha: string; name: string; why: string }[];
+  tries?: number;
 }
 
 /** 그룹 — 링크(page) 안에서만 산다. parent 가 있으면 그 그룹 안의 그룹 (몇 겹이든) */
@@ -173,6 +188,8 @@ export type ToWorker =
   | { t: 'setSig'; sig: string }
   /** 답글 — 보낸 Comment 면 Jira 댓글로도 */
   | { t: 'reply'; id: string; body: string; author?: string }
+  /** 답글로 넣기 — id 의 Comment(제목 · 본문 · 그림 · 영상 · 쓴 사람 · 단 시각)를 target 의 답글로 옮긴다. target 이 보낸 Comment 면 Jira 댓글 + 첨부로도 */
+  | { t: 'toReply'; id: string; target: string }
   /* Jira (jira.ts) */
   | { t: 'jiraCheck'; map: JiraMap }
   | { t: 'jiraProjects'; base: string }
