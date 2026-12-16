@@ -1303,14 +1303,19 @@ function enableHere(): { origin: string; tabId: number; enable: () => Promise<tr
   return { origin, tabId, enable };
 }
 /* 피커 단추 — 켜고 끄기. 상태의 기준은 페이지의 content script: 켜지고 꺼질 때 알려 오고(pickerState), 탭이 바뀌면 묻는다.
- * 켜짐은 단추에만 보인다(색으로 채움 · aria-pressed) — 페이지에는 따로 그리지 않는다 */
+ * 켜짐은 단추에만 보인다(색으로 채움 · aria-pressed) — 페이지에는 따로 그리지 않는다.
+ * 페이지에서 Alt 를 쥐고 있는 동안(Alt 로 고르는 때)도 같은 모습으로 채운다(is-alt) — aria-pressed 는 켜고 끄기만 뜻한다 */
 let pickOn = false;
+/** 페이지에서 Alt 를 쥐고 있다 — 단추를 켜진 모습으로만, 누르면 여전히 켜고 끄기 */
+let pickAlt = false;
 /** 묻고 있는 차례 — 알림이 오면 늘려 앞서 물은 답(더 옛 상태)을 버린다 */
 let pickAsk = 0;
-function showPick(on: boolean): void {
+function showPick(on: boolean, alt = pickAlt): void {
   pickOn = on;
+  pickAlt = alt;
   const b = $('pick');
   b.classList.toggle('is-on', on);
+  b.classList.toggle('is-alt', alt);
   b.setAttribute('aria-pressed', String(on));
   b.title = on ? '피커 끄기 (Alt+Shift+C · Esc)' : '피커 (Alt+Shift+C)';
 }
@@ -1322,15 +1327,17 @@ async function syncPick(): Promise<void> {
   const my = ++pickAsk;
   const t = tab;
   let on = false;
+  let alt = false;
   if (t?.id != null && isWeb(t.url ?? '')) {
     try {
-      const st = (await chrome.tabs.sendMessage(t.id, { t: 'state' } satisfies ToContent, { frameId: 0 })) as { picker?: boolean } | undefined;
+      const st = (await chrome.tabs.sendMessage(t.id, { t: 'state' } satisfies ToContent, { frameId: 0 })) as { picker?: boolean; alt?: boolean } | undefined;
       on = st?.picker === true;
+      alt = st?.alt === true;
     } catch (e) {
       if (!noReceiver(e)) warn('피커 상태를 읽지 못함 — 꺼진 것으로 보인다', t.id, t.url ?? '', e);
     }
   }
-  if (my === pickAsk && tab?.id === t?.id) showPick(on);
+  if (my === pickAsk && tab?.id === t?.id) showPick(on, alt);
 }
 /** 피커 끄기 — 받는 것이 없으면 이미 꺼진 것. 끈 뒤 상태를 다시 물어 단추를 맞춘다 */
 async function pickerOff(): Promise<void> {
@@ -1683,13 +1690,13 @@ async function saveLink(saveAs: boolean): Promise<void> {
 }
 
 /* ── 바뀜 따라가기 ────────────────────────────────────────────────── */
-chrome.runtime.onMessage.addListener((m: { t: string; rec?: RecState; on?: boolean }, sender: chrome.runtime.MessageSender) => {
+chrome.runtime.onMessage.addListener((m: { t: string; rec?: RecState; on?: boolean; alt?: boolean }, sender: chrome.runtime.MessageSender) => {
   if (m.t === 'changed') void render();
   if (m.t === 'rec' && m.rec) showRec(m.rec);
-  // 페이지의 피커가 켜지고 꺼졌다(Esc · 고르기 끝 · 단축키 · 녹화 · 떠남) — 지금 탭의 맨 위 프레임 것만
+  // 페이지의 피커가 켜지고 꺼졌다(Esc · 고르기 끝 · 단축키 · 녹화 · 떠남) · Alt 를 쥐고 뗐다 — 지금 탭의 맨 위 프레임 것만
   if (m.t === 'pickerState' && sender.tab?.id != null && sender.tab.id === tab?.id && sender.frameId === 0) {
     pickAsk++;
-    showPick(m.on === true);
+    showPick(m.on === true, m.alt === true);
   }
 });
 chrome.tabs.onActivated.addListener(() => void render());

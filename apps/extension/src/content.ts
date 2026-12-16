@@ -106,18 +106,32 @@ let keysOn = false;
 /** Alt 로 고르는가 — 키보드 단축키를 멈춘 사이트는 Alt 를 보지 않는다 */
 const altPick = (e: MouseEvent) => e.altKey && keysOn;
 
+/** Alt 를 쥐고 있다 — 키 · 포인터 이벤트의 altKey 로 따라간다. 창을 떠나면(blur · 숨김 · 떠남) 뗀 것으로 — keyup 이 오지 않으므로 */
+let altDown = false;
+/** Alt 로 고를 수 있는 때 — 패널 피커 단추도 켜진 모습으로(키보드 단축키를 멈춘 사이트 · 녹화 중 · 작성 중은 아니다) */
+const altLit = () => altDown && keysOn && !rec && !composing;
+/** 패널에 마지막으로 알린 상태 — 바뀔 때만 알린다(Alt 를 쥐면 keydown 이 거듭 온다) */
+let told = { on: false, alt: false };
+
 function setPicker(on: boolean): void {
-  const was = picker;
   picker = on;
   if (!on) showBox(hoverBox, null);
-  if (was !== on) tellPicker(on);
+  tellPicker();
 }
-/** 피커가 켜지고 꺼짐을 알린다 — 패널의 피커 단추가 따른다(켜짐 표시는 패널 단추뿐). service worker 가 받아 답하므로 패널이 닫혀 있어도 실패가 아니다 */
-function tellPicker(on: boolean): void {
+/** Alt 를 쥐고 뗌 — 바뀌면 패널 단추에 알린다 */
+function setAlt(down: boolean): void {
+  altDown = down;
+  tellPicker();
+}
+/** 피커 · Alt 고르기 상태가 바뀌었으면 알린다 — 패널의 피커 단추가 따른다(켜짐 표시는 패널 단추뿐). service worker 가 받아 답하므로 패널이 닫혀 있어도 실패가 아니다 */
+function tellPicker(): void {
+  const now = { on: picker, alt: altLit() };
+  if (now.on === told.on && now.alt === told.alt) return;
+  told = now;
   // 확장을 다시 불러와 끊긴 옛 content script — 알릴 곳이 없다(새 패널은 열 때 상태를 묻는다)
-  if (!alive()) return void console.info('테라리움: 피커 상태 — 확장이 다시 불러와져 알리지 않는다', { on });
-  void ask<boolean>({ t: 'pickerState', on }).then((r) => {
-    if (failed(r)) console.warn('테라리움: 피커 상태를 패널에 알리지 못했다', { on, url: location.href, error: r.error });
+  if (!alive()) return void console.info('테라리움: 피커 상태 — 확장이 다시 불러와져 알리지 않는다', now);
+  void ask<boolean>({ t: 'pickerState', ...now }).then((r) => {
+    if (failed(r)) console.warn('테라리움: 피커 상태를 패널에 알리지 못했다', { ...now, url: location.href, error: r.error });
   });
 }
 
@@ -136,6 +150,7 @@ function onDown(e: PointerEvent): void {
   gesture = { x: e.clientX, y: e.clientY, drag: false };
 }
 function onMove(e: PointerEvent): void {
+  if (e.altKey !== altDown) setAlt(e.altKey); // 창 밖에서 쥐거나 뗀 Alt
   if (rec) return;
   if (gesture) {
     block(e);
@@ -180,6 +195,7 @@ function onSelect(e: Event): void {
 }
 
 function onKey(e: KeyboardEvent): void {
+  if (e.altKey !== altDown) setAlt(e.altKey); // Alt keydown 은 altKey=true, keyup 은 false
   if (isOurs(e)) {
     // 작성 창에서 친 키는 사이트 단축키(WASD 등)로 가지 않게 — 글자 입력(기본 동작)은 그대로 된다
     e.stopImmediatePropagation();
@@ -225,6 +241,7 @@ function closePop(): void {
   pop = null;
   submit = null;
   composing = false;
+  tellPicker(); // Alt 를 쥔 채 작성 창이 닫혔다 — 단추가 다시 켜진 모습으로
   editing = false;
   shown = null;
   showBox(selBox, null);
@@ -251,6 +268,7 @@ async function compose(target: Element, region?: Region): Promise<void> {
   setPicker(false);
   closePop();
   composing = true;
+  tellPicker(); // 작성 중에는 Alt 로 켜진 모습이 아니다
   shooting = true;
   // 고른 그 순간의 주소 — 쓰는 동안 SPA 주소가 바뀌어도 대상이 있던 링크에 단다
   const url = location.href;
@@ -630,13 +648,22 @@ addEventListener('dragstart', onSelect, opts);
 addEventListener('scroll', schedule, { capture: true, passive: true });
 addEventListener('resize', schedule);
 // 페이지를 떠난다(이동 · 새로고침 · 닫기) — 피커도 함께 꺼진다. 패널 단추가 바로 따르게 알린다
-const onHide = () => setPicker(false);
+const onHide = () => {
+  altDown = false;
+  setPicker(false);
+};
 addEventListener('pagehide', onHide);
+// 창을 떠난다(탭 바꿈 · 다른 창 · 패널 누름) · 탭이 숨는다 — Alt 의 keyup 이 오지 않으므로 뗀 것으로
+const onBlur = (e: Event) => e.target === window && setAlt(false);
+const onVis = () => document.visibilityState === 'hidden' && setAlt(false);
+addEventListener('blur', onBlur);
+document.addEventListener('visibilitychange', onVis);
 
 /* ── 키보드 단축키 멈춤 — 설정(패널)에서 바꾸면 열린 탭 모두 바로 따른다 ── */
 function setKeys(on: boolean): void {
   if (on === keysOn) return;
   keysOn = on;
+  tellPicker(); // Alt 를 쥔 채 바뀌었다 — 단추도 따른다
   if (on) return;
   // 멈춘 순간 Alt 를 쥐고 있었다 — Alt 로 띄운 박스 · 시작한 끌기를 걷는다(피커로 시작한 것은 그대로)
   altUsed = false;
@@ -688,9 +715,15 @@ function popState(): { fields: string[]; buttons: { text: string; x: number; y: 
   };
 }
 
+/** 녹화 표시를 켜고 끈다 — Alt 를 쥔 채 바뀌면 패널 피커 단추도 따른다(녹화 중에는 Alt 로 고르지 않는다) */
+function trace(on: boolean): void {
+  setTrace(on);
+  tellPicker();
+}
+
 const onMsg = (m: ToContent, _s: unknown, reply: (r: unknown) => void) => {
   // 지금 상태 — 패널 · 스모크가 묻는다 (보이는 마커 수 · 피커 · 녹화)
-  if (m.t === 'state') return void reply({ page, comments: list.length, markers: [...markEls.values()].filter((e) => e.style.display === 'flex').length, picker, rec: !!rec, keys: keysOn, hover: hoverBox.style.display === 'block', drag: dragBox.style.display === 'block', pop: !!pop, pops: layer.querySelectorAll('.pop').length, layer: Array.from(layer.children, (c) => c.className), vw: innerWidth, vh: innerHeight, dpr: devicePixelRatio, ...popState() });
+  if (m.t === 'state') return void reply({ page, comments: list.length, markers: [...markEls.values()].filter((e) => e.style.display === 'flex').length, picker, alt: altLit(), rec: !!rec, keys: keysOn, hover: hoverBox.style.display === 'block', drag: dragBox.style.display === 'block', pop: !!pop, pops: layer.querySelectorAll('.pop').length, layer: Array.from(layer.children, (c) => c.className), vw: innerWidth, vh: innerHeight, dpr: devicePixelRatio, ...popState() });
   if (m.t === 'select') return void reply(select(m.id));
   if (m.t === 'picker') {
     setPicker(m.on ?? !picker);
@@ -698,7 +731,7 @@ const onMsg = (m: ToContent, _s: unknown, reply: (r: unknown) => void) => {
   }
   if (m.t === 'esc') escape();
   else if (m.t === 'refresh') void load();
-  else if (m.t === 'trace') setTrace(m.on);
+  else if (m.t === 'trace') trace(m.on);
   else if (m.t === 'off') off();
 };
 chrome.runtime.onMessage.addListener(onMsg);
@@ -718,7 +751,8 @@ const timer = setInterval(() => {
 }, 500);
 
 function off(): void {
-  setPicker(false); // 켜져 있었으면 패널 단추에 꺼짐을 알린다 (사이트 끄기 · 다시 넣기)
+  altDown = false;
+  setPicker(false); // 켜져 있었으면(Alt 로 켜진 모습도) 패널 단추에 꺼짐을 알린다 (사이트 끄기 · 다시 넣기)
   clearInterval(timer);
   removeEventListener('pointerdown', onPointerDown, opts);
   removeEventListener('pointermove', onPointerMove, opts);
@@ -731,6 +765,8 @@ function off(): void {
   removeEventListener('scroll', schedule, { capture: true });
   removeEventListener('resize', schedule);
   removeEventListener('pagehide', onHide);
+  removeEventListener('blur', onBlur);
+  document.removeEventListener('visibilitychange', onVis);
   try {
     chrome.runtime.onMessage.removeListener(onMsg);
     chrome.storage.onChanged.removeListener(onStore);
@@ -747,6 +783,6 @@ void load();
 // here = 이 탭이 녹화 중인 탭인가 (content script 는 제 탭 id 를 모르므로 service worker 가 견준다)
 void ask<{ on: boolean; here?: boolean }>({ t: 'recState' }).then((r) => {
   if (failed(r) || !r) return void console.warn('테라리움: 녹화 상태를 묻지 못했다 — 조작 표시는 꺼 둔다', r);
-  if (r.on && r.here && w.__terrExt === me) setTrace(true);
+  if (r.on && r.here && w.__terrExt === me) trace(true);
 });
 
