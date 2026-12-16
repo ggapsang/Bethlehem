@@ -2,14 +2,16 @@
  *   누르면 켜지고(단추가 강조색으로 채워짐 · aria-pressed=true) 다시 누르면 꺼진다. Esc 로도 꺼진다.
  *   페이지에는 켜짐 표시("피커" 알약)가 없다 — 마우스를 댄 요소의 박스만.
  *   단추는 늘 페이지(content script)의 피커 상태를 따른다: Esc · 고르기 끝 · 작성 취소 · 탭 바꿈 · 이동 · 새로고침 · 사이트 끄기 · 녹화 표시 ·
- *   피커 단축키(켜고 끄기) · 확장 ↻ · 피커가 켜진 채 패널을 다시 열 때. 두 테마의 꺼짐/켜짐 그림을 남긴다. */
+ *   피커 단축키(켜고 끄기) · 확장 ↻ · 피커가 켜진 채 패널을 다시 열 때. 두 테마의 꺼짐/켜짐 그림을 남긴다.
+ *   페이지에서 Alt 를 쥐고 있는 동안(Alt 로 고르는 때)도 단추가 같은 모습으로 켜진다(is-alt — aria-pressed 는 켜고 끄기만):
+ *   떼면 원래대로(켜 둔 피커는 그대로) · 창을 떠나면(blur · 탭 바꿈) 뗀 것으로 · 키보드 단축키를 멈춘 사이트 · 녹화 중 · 작성 중은 아니다. */
 import { mkdirSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
 import type { Page } from 'playwright-core';
 import { OUT, check, launchExt, onCleanup, until, wait, type ExtCtx, type Spec } from './lib';
 
-type State = { page: string; picker: boolean; rec: boolean; hover: boolean; pop: boolean; fields: string[]; layer?: string[] };
+type State = { page: string; picker: boolean; alt?: boolean; keys?: boolean; rec: boolean; hover: boolean; pop: boolean; fields: string[]; layer?: string[] };
 
 /** 두 테마의 단추 그림 · 피커를 켠 페이지 그림을 남길 곳 — 환경 변수 PICKER_SHOTS 로 바꿀 수 있다 */
 const SHOTS = process.env.PICKER_SHOTS || join(OUT, 'ext-picker');
@@ -89,9 +91,9 @@ export const extPickerSpecs: Spec[] = [
       const onSite = (p: Page, origin: string) => until(() => p.evaluate((h) => document.getElementById('l-path')!.textContent!.includes(h) || null, new URL(origin).host), 5000);
       await onSite(panel, A);
 
-      /** 단추 — aria-pressed · is-on · title · 칠한 색 */
+      /** 단추 — aria-pressed · is-on · is-alt(Alt 를 쥔 동안) · title · 칠한 색 */
       const btn = (p: Page = panel) =>
-        p.$eval('#pick', (b) => ({ pressed: b.getAttribute('aria-pressed'), on: b.classList.contains('is-on'), title: (b as HTMLElement).title, label: b.getAttribute('aria-label'), bg: getComputedStyle(b).backgroundColor, color: getComputedStyle(b).color }));
+        p.$eval('#pick', (b) => ({ pressed: b.getAttribute('aria-pressed'), on: b.classList.contains('is-on'), alt: b.classList.contains('is-alt'), title: (b as HTMLElement).title, label: b.getAttribute('aria-label'), bg: getComputedStyle(b).backgroundColor, color: getComputedStyle(b).color }));
       /** 단추와 페이지가 같은 상태가 될 때까지 — 둘 다 on 이어야 참 */
       const both = async (u: string, on: boolean, p: Page = panel, ms = 4000) =>
         !!(await until(async () => {
@@ -263,6 +265,128 @@ export const extPickerSpecs: Spec[] = [
       check('기본 테마 — 다시 누르면 꺼짐', await both(A1, false), await detail(A1));
       await panel.click('#theme');
       await until(() => panel.evaluate(() => document.documentElement.dataset.theme === 'terrarium' || null), 2000);
+
+      // 13b Alt 를 쥐고 있는 동안 — 단추가 켜진 모습(is-alt), aria-pressed 는 켜고 끄기만
+      {
+        await away();
+        const LIT = 'rgb(63, 125, 43)'; // 테라리움 테마 잎색 — 켜진 단추와 같은 색
+        /** 단추의 Alt 켜짐 · 페이지의 alt 가 alt 와 같아질 때까지 */
+        const altIs = async (alt: boolean, u = A1, ms = 3000) =>
+          !!(await until(async () => {
+            const [b, st] = await Promise.all([btn(), state(u)]);
+            return b.alt === alt && (st?.alt ?? false) === alt ? true : null;
+          }, ms));
+        /** 잠깐 기다려도 켜지지 않는다 — 알림이 늦게 오는 것까지 본다 */
+        const staysOff = async (u = A1) => {
+          await wait(600);
+          const [b, st] = await Promise.all([btn(), state(u)]);
+          return !b.alt && st?.alt === false && b.bg !== LIT;
+        };
+        const altDetail = async (u = A1) => JSON.stringify({ btn: await btn(), alt: (await state(u))?.alt ?? null, picker: (await state(u))?.picker ?? null, keys: (await state(u))?.keys ?? null, rec: (await state(u))?.rec ?? null });
+        await pa.bringToFront();
+        await onSite(panel, A);
+        await pa.mouse.move(tc.x, tc.y);
+
+        await pa.keyboard.down('Alt');
+        const a1 = (await altIs(true)) && (await btn());
+        check('Alt 쥠 — 단추가 켜진 모습(is-alt · 잎색), aria-pressed 는 false · 피커는 꺼진 채', !!a1 && a1.bg === LIT && a1.pressed === 'false' && !a1.on && (await state(A1))?.picker === false, await altDetail());
+        await shot('terrarium-alt.png');
+        await pa.keyboard.up('Alt');
+        const a2 = (await altIs(false)) && (await btn());
+        check('Alt 뗌 — 단추 원래 모습', !!a2 && a2.bg !== LIT && a2.pressed === 'false', await altDetail());
+
+        // 피커를 켜 둔 채 Alt — 떼도 켜진 채
+        await panel.click('#pick');
+        await both(A1, true);
+        await away();
+        await pa.keyboard.down('Alt');
+        check('피커 켬 + Alt 쥠 — 켜진 모습', (await altIs(true)) && (await btn()).bg === LIT, await altDetail());
+        await pa.keyboard.up('Alt');
+        const a3 = (await altIs(false)) && (await btn());
+        check('피커 켬 + Alt 뗌 — 켜진 채(aria-pressed=true · 잎색)', !!a3 && a3.pressed === 'true' && a3.on && a3.bg === LIT && (await state(A1))?.picker === true, await altDetail());
+        await panel.click('#pick');
+        check('피커 끔 — 단추 꺼짐', (await both(A1, false)) && (await btn()).bg !== LIT, await altDetail());
+
+        // Alt 를 쥔 채 단추를 누른다 — 여전히 켜고 끄기
+        await pa.keyboard.down('Alt');
+        await altIs(true);
+        await panel.click('#pick');
+        check('Alt 쥔 채 누름 — 피커 켜짐(aria-pressed=true)', await both(A1, true), await altDetail());
+        await panel.click('#pick');
+        check('Alt 쥔 채 다시 누름 — 피커 꺼짐(aria-pressed=false)', await both(A1, false), await altDetail());
+        await pa.keyboard.up('Alt');
+        check('그 뒤 Alt 뗌 — 원래 모습', (await altIs(false)) && (await btn()).bg !== LIT, await altDetail());
+        await away();
+
+        // 쥔 채 창을 떠난다 — keyup 이 오지 않아도 꺼진다: 창 blur
+        await pa.keyboard.down('Alt');
+        await altIs(true);
+        await pa.evaluate(() => window.dispatchEvent(new FocusEvent('blur')));
+        check('Alt 쥔 채 창 blur — 단추 꺼짐(keyup 없이)', await altIs(false), await altDetail());
+        await pa.keyboard.up('Alt');
+        // 쥔 채 탭을 바꾼다 — 숨김(visibilitychange) · blur 로 꺼지고, 돌아와도 꺼진 채
+        await pa.keyboard.down('Alt');
+        await altIs(true);
+        // 헤드리스 playwright 는 탭마다 포커스를 흉내 내 탭을 바꿔도 blur 가 없다 — 이 단계만 끄고 진짜 포커스로(숨김 visibilitychange 는 헤드리스에서 오지 않는다)
+        const cdp = await e.ctx.newCDPSession(pa);
+        await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+        check('탭 바꾸기 전 — A 에 포커스', await pa.evaluate(() => document.hasFocus()));
+        await pb.bringToFront();
+        await onSite(panel, B);
+        const hid = await until(async () => ((await state(A1))?.alt === false ? true : null), 3000);
+        const bOff = await until(async () => (!(await btn()).alt ? true : null), 3000);
+        check('Alt 쥔 채 탭 바꿈 — A 는 뗀 것으로 · B 의 단추 꺼짐', !!hid && !!bOff, await altDetail());
+        await pa.bringToFront();
+        await onSite(panel, A);
+        check('A 로 돌아옴 — 단추 꺼진 채', await staysOff(), await altDetail());
+        await pa.keyboard.up('Alt');
+        await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+        await cdp.detach();
+
+        // 작성 중 — Alt+클릭으로 고르면 작성 창 동안은 꺼진 모습, 창을 닫으면 (아직 쥐고 있으면) 다시 켜진 모습
+        await pa.mouse.move(tc.x, tc.y);
+        await pa.keyboard.down('Alt');
+        await altIs(true);
+        await pa.mouse.click(tc.x, tc.y);
+        const comp = await until(async () => ((await state(A1))?.fields.join(',') === 'title,body' ? true : null), 5000);
+        check('Alt+클릭 작성 창 — Alt 를 쥐고 있어도 꺼진 모습', !!comp && (await altIs(false)), await altDetail());
+        await toTab(A1, { t: 'esc' });
+        await until(async () => ((await state(A1))?.pop === false ? true : null), 3000);
+        check('작성 창 닫힘(Alt 쥔 채) — 다시 켜진 모습', await altIs(true), await altDetail());
+        await pa.keyboard.up('Alt');
+        check('Alt 뗌 — 꺼짐', await altIs(false), await altDetail());
+
+        // 녹화 중 — Alt 로 고르지 않으므로 켜지지 않는다. 쥔 채 녹화 표시가 켜지면 꺼지고, 꺼지면 다시 켜진다
+        await toTab(A1, { t: 'trace', on: true });
+        await until(async () => ((await state(A1))?.rec ? true : null), 3000);
+        await pa.keyboard.down('Alt');
+        check('녹화 중 Alt 쥠 — 켜지지 않는다', await staysOff(), await altDetail());
+        await toTab(A1, { t: 'trace', on: false });
+        check('Alt 쥔 채 녹화 표시 끔 — 켜진 모습', await altIs(true), await altDetail());
+        await toTab(A1, { t: 'trace', on: true });
+        check('Alt 쥔 채 녹화 표시 켬 — 꺼짐', await altIs(false), await altDetail());
+        await toTab(A1, { t: 'trace', on: false });
+        await altIs(true);
+        await pa.keyboard.up('Alt');
+        check('녹화 끝 · Alt 뗌 — 꺼짐', await altIs(false), await altDetail());
+
+        // 키보드 단축키를 멈춘 사이트 — Alt 를 보지 않으므로 켜지지 않는다. 쥔 채 멈추면 꺼진다
+        await pa.keyboard.down('Alt');
+        await altIs(true);
+        await e.sw.evaluate((a) => chrome.storage.local.set({ keysOff: [a] }), A);
+        const kOff = await until(async () => ((await state(A1))?.keys === false ? true : null), 3000);
+        check('Alt 쥔 채 키보드 단축키 멈춤 — 꺼짐', !!kOff && (await altIs(false)), await altDetail());
+        await pa.keyboard.up('Alt');
+        await pa.keyboard.down('Alt');
+        check('멈춘 사이트에서 Alt 쥠 — 켜지지 않는다', await staysOff(), await altDetail());
+        await pa.keyboard.up('Alt');
+        await e.sw.evaluate(() => chrome.storage.local.set({ keysOff: [] }));
+        const kOn = await until(async () => ((await state(A1))?.keys === true ? true : null), 3000);
+        await pa.keyboard.down('Alt');
+        check('키보드 단축키 다시 켬 — Alt 쥐면 켜진 모습', !!kOn && (await altIs(true)), await altDetail());
+        await pa.keyboard.up('Alt');
+        check('Alt 뗌 — 꺼짐', await altIs(false), await altDetail());
+      }
 
       check('여기까지 — 패널 · 페이지 경고 · 오류 없음', logs.length === at0, shown(at0));
 

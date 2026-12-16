@@ -115,9 +115,10 @@ main { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 12px; 
 .btn.ico svg { display: block; }
 .btn.ico.is-on { background: var(--accent); color: #fff; border-color: transparent; }
 .btn.ico.rec.is-on { background: var(--danger); }
-/* 피커 — 켜고 끄는 단추. 켜지면 강조색으로 채운다(녹화 중 ● 과 같은 모양) · 다시 누르면 원래대로. 테마마다 아래에 */
-#pick.is-on { background: var(--accent); border-color: var(--accent); color: #fff; }
-#pick.is-on:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+/* 피커 — 켜고 끄는 단추. 켜지면 강조색으로 채운다(녹화 중 ● 과 같은 모양) · 다시 누르면 원래대로. 테마마다 아래에.
+ * 페이지에서 Alt 를 쥐고 있는 동안(is-alt)도 같은 모습 */
+#pick.is-on, #pick.is-alt { background: var(--accent); border-color: var(--accent); color: #fff; }
+#pick.is-on:hover, #pick.is-alt:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 /* 완료 — 동그라미 체크 · 완료 보기 */
 .btn.icon.done-check { flex: none; display: inline-flex; align-items: center; padding: 0 2px; color: var(--text-2); align-self: center; }
 .btn.icon.done-check:hover, .btn.icon.done-check.is-on { color: var(--accent); background: transparent; }
@@ -179,8 +180,8 @@ video { display: block; width: 100%; border-radius: var(--r-in); background: #00
 :root[data-theme='terrarium'] .btn.primary { background: var(--accent); border-color: var(--accent); color: #F4F8F0; }
 :root[data-theme='terrarium'] .btn.primary:hover { background: var(--accent-hover); }
 :root[data-theme='terrarium'] .btn.rec.is-on { background: var(--danger); color: #F4F8F0; }
-:root[data-theme='terrarium'] #pick.is-on { background: var(--accent); border-color: var(--accent); color: #F4F8F0; }
-:root[data-theme='terrarium'] #pick.is-on:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+:root[data-theme='terrarium'] #pick.is-on, :root[data-theme='terrarium'] #pick.is-alt { background: var(--accent); border-color: var(--accent); color: #F4F8F0; }
+:root[data-theme='terrarium'] #pick.is-on:hover, :root[data-theme='terrarium'] #pick.is-alt:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 :root[data-theme='terrarium'] .field { background: var(--field); border-color: rgba(20, 32, 26, .16); }
 :root[data-theme='terrarium'] .link, :root[data-theme='terrarium'] .group { background: var(--card); border-color: var(--border); }
 :root[data-theme='terrarium'] .link { border-width: 1px; }
