@@ -4,7 +4,7 @@
  *   연결 없는 사이트 → 설정 창 새 줄 · 그룹 보내기(라벨 · 상위 이슈 · 연결 거절 시 라벨) · 상위 이슈 아래로 나중에 보내기
  *   완료 ↔ 상태 · 답글 ↔ 댓글 · 고침 → 이슈 고침 · 지워진 이슈 · 동기화 실패 한 줄 · 데이터 센터(v2 · 글 · 개인 토큰) · 내보낸 문서의 이슈 키
  *
- *   npm run test:smoke -- ext-jira */
+ *   npm run test:smoke -- ext-jira ext-jira-fail */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseManna } from '../../packages/core/src';
@@ -581,6 +581,440 @@ export const extJiraSpecs: Spec[] = [
       check('다시 켜면 — 키 칩 · Jira에서 보기 · 상태가 돌아온다', m3.chip === 1 && m3.open === 6 && m3.st === 6, JSON.stringify(m3));
       await p2.close();
       await front();
+
+      check('패널 — 오류 없음', !errs.length, errs.join(' / '));
+    },
+  },
+  {
+    /* 실패 · 경합 — 한 Comment 가 막혀도 나머지는 돌고, 다시 해도 같은 실패는 다시 넣지 않고, 원인은 console.warn('테라리움: …') 에 남는다.
+     *   첨부(깨진 캡처 · 없는 파일 · 500 · 400 · 중간에 401) · 라벨 거절 · 겹친 보내기/동기화/답글/고침 · 전환 없음 · 전환 400 · 지워진 이슈 ·
+     *   받지 않는 답글 · 찾기 뒤에 바뀐 완료 · 120개 동기화(50개씩, 방송 한 번) · 지워진 키 · 로그인 없는 404 · SSO 200 HTML ·
+     *   Jira 주소를 바꾸면 유형 · 라벨 칸 여부를 걷는다 · service worker 가 답하지 않을 때(여러 개 · 하나 · 동기화) */
+    name: 'ext-jira-fail',
+    kind: 'ext',
+    files,
+    async run() {
+      const jira = await startMockJira('cloud');
+      const { url: SITE, server } = await serve('example/proto');
+      const e = await launchExt();
+      e.ctx.on('close', () => {
+        server.close();
+        void jira.close();
+      });
+      // service worker · 패널의 console.warn — 화면에 띄우지 않는 실패도 여기에는 꼭 남아야 한다
+      const swWarns: string[] = [];
+      e.sw.on('console', (m) => {
+        if (m.type() === 'warning') swWarns.push(m.text());
+      });
+      const panelWarns: string[] = [];
+      const warnedIn = async (list: string[], from: number, ...parts: string[]) => !!(await until(() => (list.slice(from).some((w) => w.startsWith('테라리움: ') && parts.every((p) => w.includes(p))) ? true : null), 5000));
+      const swWarned = (from: number, ...parts: string[]) => warnedIn(swWarns, from, ...parts);
+      await e.sw.evaluate(() => console.warn('테라리움: 시험 — console 이 잡히는지'));
+      check('service worker console.warn 을 모은다', await swWarned(0, '시험'), JSON.stringify(swWarns));
+
+      type St = { issues: MockIssue[]; log: { method: string; path: string; origin?: string; auth: string }[] };
+      const state = async () => (await (await fetch(`${jira.url}/__mock/state`)).json()) as St;
+      const issue = async (key: string) => (await state()).issues.find((i) => i.key === key);
+      const setMock = (b: unknown) => fetch(`${jira.url}/__mock/set`, { method: 'POST', body: JSON.stringify(b) });
+      const logLen = async () => (await state()).log.length;
+      const logSince = async (n: number) => (await state()).log.slice(n);
+
+      const lp = await e.ctx.newPage();
+      await lp.goto(`${jira.url}/login`);
+      const page = await e.ctx.newPage();
+      await page.goto(SITE, { waitUntil: 'load' });
+      await wait(500);
+      const origin = new URL(SITE).origin;
+      const rootPage = origin + new URL(SITE).pathname;
+      const tid = await e.sw.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url?.startsWith(u))?.id ?? -1, origin);
+      await sw(e, 'enableSite', origin, tid);
+      type Map0 = { site: string; base: string; project: string; type: string; typeName?: string; labels: string[]; hasLabels?: boolean };
+      const maps = async () => ((await e.sw.evaluate(() => chrome.storage.local.get('jira'))).jira as { maps: Map0[] } | undefined)?.maps ?? [];
+      const setMaps = (ms: Map0[]) => e.sw.evaluate(async (ms) => {
+        const r = ((await chrome.storage.local.get('jira')).jira ?? {}) as Record<string, unknown>;
+        await chrome.storage.local.set({ jira: { groups: {}, deploy: {}, who: {}, ...r, maps: ms } });
+      }, ms);
+      const MAP: Map0 = { site: origin, base: jira.url, project: 'QA', type: '10010', typeName: '버그', labels: [], hasLabels: true };
+      await setMaps([MAP]);
+
+      const panel = await e.ctx.newPage();
+      panel.on('dialog', (d) => void d.accept());
+      const errs: string[] = [];
+      panel.on('pageerror', (x) => errs.push(x.message));
+      panel.on('console', (m) => {
+        if (m.type() === 'warning') panelWarns.push(m.text());
+      });
+      await panel.goto(`chrome-extension://${e.id}/panel.html`);
+      await page.bringToFront();
+      const onSite = () => until(() => panel.evaluate((h) => document.getElementById('l-path')?.textContent?.startsWith(h) ?? false, new URL(SITE).host), 6000);
+      await onSite();
+
+      type Cx = C & { jira?: C['jira'] & { gone?: boolean; attFail?: Record<string, number>; badReplies?: string[]; doneHold?: string; dirty?: boolean; big?: string[] }; images?: { sha: string }[] };
+      const get = (id: string) => getC(e, id) as Promise<Cx | undefined>;
+      const save = (d: Record<string, unknown>) => sw<C>(e, 'save', { url: `${SITE}?f=1`, page: rootPage, pageTitle: 'P', body: '본문', ...d });
+      const msg = <T>(m: Record<string, unknown>) => panel.evaluate((m) => chrome.runtime.sendMessage(m), m) as Promise<T>;
+      type Sent = { key: string; url: string; failed: string[]; error?: string };
+      const send = (id: string) => msg<Sent>({ t: 'jiraSend', id });
+      const syncSite = (site = origin) => sw<{ ok?: true; changed?: number; error?: string; login?: string }>(e, 'jiraSync', site);
+      const errLine = async (site = origin) => (((await e.sw.evaluate(() => chrome.storage.session.get('jiraErr'))).jiraErr ?? {}) as Record<string, { text: string; login?: string }>)[site];
+      const img = (sha: string, name: string) => ({ sha, type: 'image/png', w: 120, h: 80, name });
+      const attPosts = async (key: string, from = 0) => (await logSince(from)).filter((l) => l.method === 'POST' && l.path === `/rest/api/3/issue/${key}/attachments`).length;
+      const cmtPosts = async (key: string, from = 0) => (await logSince(from)).filter((l) => l.method === 'POST' && l.path === `/rest/api/3/issue/${key}/comment`).length;
+
+      const c1 = await save({ title: '기본' });
+      const r1 = await send(c1.id);
+      check('준비 — 보내기', /^QA-\d+$/.test(r1.key ?? ''), JSON.stringify(r1));
+      const k1 = r1.key;
+
+      // B9 — 라벨 칸 여부를 모르는 채(createmeta 실패) 라벨을 넣었는데 Jira 가 받지 않으면: 라벨 없이 다시 만들고 앞으로 라벨 없이
+      await setMaps([{ ...MAP, labels: ['qa-label'], hasLabels: undefined }]);
+      await setMock({ rejectLabels: true });
+      let w0 = swWarns.length;
+      const c2 = await save({ title: '라벨 거절' });
+      const r2 = await send(c2.id);
+      const i2 = r2.key ? await issue(r2.key) : undefined;
+      check('라벨 거절(400) → 라벨 없이 다시 만든다 · 이 사이트는 hasLabels=false', !!i2 && !i2.labels && (await maps())[0].hasLabels === false && (await swWarned(w0, '라벨을 받지 않는다', origin, 'qa-label')), JSON.stringify({ r2, labels: i2?.labels, maps: await maps() }));
+      const c2b = await save({ title: '라벨 거절 뒤' });
+      const before2b = (await state()).log.filter((l) => l.method === 'POST' && l.path === '/rest/api/3/issue').length;
+      const r2b = await send(c2b.id);
+      const after2b = (await state()).log.filter((l) => l.method === 'POST' && l.path === '/rest/api/3/issue').length;
+      check('라벨 거절 뒤 — 다음 보내기는 처음부터 라벨 없이 (한 번에)', !!r2b.key && after2b - before2b === 1, `${before2b}→${after2b}`);
+      await setMock({ rejectLabels: false });
+      await setMaps([MAP]);
+
+      // B6 · B5 — 깨진 캡처 · 저장소에 없는 그림이 있어도 나머지는 올린다. 보낼 때 500 으로 막힌 캡처도 다음 동기화 때 다시
+      const junk = await e.sw.evaluate(async () => {
+        const blob = new Blob([new Uint8Array(3000).fill(3)], { type: 'image/png' });
+        const d = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+        const sha = Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, '0')).join('');
+        await (self as unknown as { __terr: { putBlob: (b: unknown) => Promise<void> } }).__terr.putBlob({ sha, type: blob.type, data: blob });
+        return sha;
+      });
+      const clipOk = await mkBlob(e, 'webm');
+      const imgGone = await mkBlob(e, 'png', 90, 60, '#123456');
+      const c3 = await save({
+        title: '깨진 첨부',
+        shot: { sha: junk, w: 800, h: 500, box: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 } },
+        clips: [{ id: 'k3', sha: clipOk, type: 'video/webm', ms: 3000, w: 640, h: 400, author: '', at: new Date().toISOString() }],
+        images: [img(imgGone, '사라진.png')],
+      });
+      await e.sw.evaluate(
+        (sha) =>
+          new Promise<void>((ok, no) => {
+            const r = indexedDB.open('terrarium');
+            r.onsuccess = () => {
+              const tx = r.result.transaction('blobs', 'readwrite');
+              tx.objectStore('blobs').delete(sha);
+              tx.oncomplete = () => ok();
+              tx.onerror = () => no(tx.error);
+            };
+            r.onerror = () => no(r.error);
+          }),
+        imgGone,
+      );
+      await setMock({ attachStatus: 500 });
+      w0 = swWarns.length;
+      const r3 = await send(c3.id);
+      const k3 = r3.key;
+      const s3 = await get(c3.id);
+      check('첨부 500 — 이슈는 만들고, 올리지 못한 것은 횟수만(1) · 없는 그림은 다시 찾지 않게(3)', !!k3 && r3.failed.length === 2 && r3.failed.every((f) => f.includes('HTTP 500')) && (s3?.jira?.att ?? []).length === 0 && s3?.jira?.attFail?.[`shot:${junk}`] === 1 && s3?.jira?.attFail?.[clipOk] === 1 && s3?.jira?.attFail?.[imgGone] === 3, JSON.stringify({ r3, jira: s3?.jira }));
+      check('깨진 캡처 · 없는 그림 · 500 — 원인이 warn 에 (sha · 키)', (await swWarned(w0, '화면 캡처를 그림으로 읽지 못했다', junk)) && (await swWarned(w0, '저장소에 없다', imgGone)) && (await swWarned(w0, '첨부를 Jira 가 받지 않았다', k3, '500')), swWarns.slice(w0).join('\n'));
+      await setMock({ attachStatus: 0 });
+      let l0 = await logLen();
+      const sy3 = await syncSite();
+      const i3 = await issue(k3);
+      const s3b = await get(c3.id);
+      check('동기화 — 보낼 때 막힌 캡처 · 녹화를 다시 올린다 (없는 그림은 찾지 않는다)', !!sy3.ok && i3?.attachments.map((a) => a.name).join() === '화면캡처.png,녹화-1.webm' && (s3b?.jira?.att ?? []).includes(`shot:${junk}`) && (s3b?.jira?.att ?? []).includes(clipOk) && JSON.stringify(s3b?.jira?.attFail) === JSON.stringify({ [imgGone]: 3 }) && (await attPosts(k3, l0)) === 2, JSON.stringify({ sy3, att: i3?.attachments.map((a) => a.name), jira: s3b?.jira }));
+      l0 = await logLen();
+      await syncSite();
+      check('다시 동기화 — 올린 것은 다시 올리지 않는다', (await attPosts(k3, l0)) === 0);
+
+      // B1(첨부) — 4xx 는 다시 올리지 않는다, 5xx 는 3번까지
+      const img4 = await mkBlob(e, 'png', 80, 50, '#445566');
+      const c4 = await save({ title: '첨부 400', images: [img(img4, '그림4.png')] });
+      await setMock({ attachStatus: 400 });
+      w0 = swWarns.length;
+      const r4 = await send(c4.id);
+      await setMock({ attachStatus: 0 });
+      l0 = await logLen();
+      await syncSite();
+      await syncSite();
+      check('첨부 400 — 다시 올리지 않는다 (동기화 두 번에도 POST 0) · warn', !!r4.key && (await get(c4.id))?.jira?.attFail?.[img4] === 3 && (await attPosts(r4.key, l0)) === 0 && (await swWarned(w0, '다시 올리지 않는다', r4.key, '400')), JSON.stringify((await get(c4.id))?.jira));
+      const img4b = await mkBlob(e, 'png', 81, 50, '#445567');
+      const c4b = await save({ title: '첨부 503', images: [img(img4b, '그림4b.png')] });
+      await setMock({ attachStatus: 503 });
+      const r4b = await send(c4b.id);
+      l0 = await logLen();
+      for (let i = 0; i < 4; i++) await syncSite();
+      check('첨부 503 — 3번까지만 (보낼 때 1 + 동기화 2), 그 뒤로는 올리지 않는다', (await attPosts(r4b.key, l0)) === 2 && (await get(c4b.id))?.jira?.attFail?.[img4b] === 3, `${await attPosts(r4b.key, l0)} ${JSON.stringify((await get(c4b.id))?.jira)}`);
+      await setMock({ attachStatus: 0 });
+
+      // B4 — 첨부 중간에 401: 그때까지 올린 것은 기억하고 나머지만 다음에
+      const ia = await mkBlob(e, 'png', 70, 40, '#a00001');
+      const ib = await mkBlob(e, 'png', 70, 40, '#a00002');
+      const ic = await mkBlob(e, 'png', 70, 40, '#a00003');
+      const c5 = await save({ title: '첨부 중간 401', images: [img(ia, 'a.png'), img(ib, 'b.png'), img(ic, 'c.png')] });
+      await setMock({ attach401After: 1 });
+      w0 = swWarns.length;
+      const r5 = await send(c5.id);
+      const s5 = await get(c5.id);
+      check('첨부 중간에 401 — 올린 하나는 기억한다 (att = [a]) · warn', !!r5.key && JSON.stringify(s5?.jira?.att) === JSON.stringify([ia]) && r5.failed.some((f) => f.includes('로그인 필요')) && (await swWarned(w0, '중간에 멈췄다', r5.key, '1/3')), JSON.stringify({ r5, jira: s5?.jira }));
+      await setMock({ attach401After: -1 });
+      await syncSite();
+      const i5 = await issue(r5.key);
+      check('다음 동기화 — 나머지 둘만 (같은 파일이 두 번 가지 않는다)', i5?.attachments.map((a) => a.name).join() === 'a.png,b.png,c.png', JSON.stringify(i5?.attachments.map((a) => a.name)));
+
+      // B3 — 겹침: 답글 push 와 동기화 · 고침과 동기화 · 보내기와 동기화가 같은 댓글 · 첨부를 두 번 넣지 않는다
+      await setMock({ commentDelay: 700 });
+      l0 = await logLen();
+      await msg({ t: 'reply', id: c1.id, body: '겹친 답글' });
+      await Promise.all([syncSite(), syncSite()]);
+      await until(async () => ((await get(c1.id))?.replies.every((r) => r.jira) ? true : null), 6000);
+      await syncSite();
+      check('답글과 동기화가 겹쳐도 Jira 댓글 하나 · 답글 하나', (await issue(k1))?.comments.length === 1 && (await get(c1.id))?.replies.length === 1 && (await cmtPosts(k1, l0)) === 1, JSON.stringify({ jc: (await issue(k1))?.comments.length, rs: (await get(c1.id))?.replies.map((r) => r.body) }));
+      await setMock({ commentDelay: 0, attachDelay: 700 });
+      const img1 = await mkBlob(e, 'png', 60, 40, '#0a0a0a');
+      await msg({ t: 'update', id: c1.id, images: [img(img1, '나중.png')] });
+      await Promise.all([syncSite(), syncSite()]);
+      await until(async () => ((await get(c1.id))?.jira?.att ?? []).includes(img1) || null, 6000);
+      await wait(900);
+      check('고침(그림 붙이기)과 동기화가 겹쳐도 첨부 하나', (await issue(k1))?.attachments.length === 1, JSON.stringify((await issue(k1))?.attachments.map((a) => a.name)));
+      const img6 = await mkBlob(e, 'png', 61, 40, '#0b0b0b');
+      const c6 = await save({ title: '보내기와 동기화', images: [img(img6, '보낼 때.png')] });
+      const sending6 = send(c6.id);
+      await until(async () => (await get(c6.id))?.jira || null, 6000);
+      await syncSite();
+      const r6 = await sending6;
+      await wait(300);
+      check('보내기(첨부 올리는 중)와 동기화가 겹쳐도 첨부 하나', !!r6.key && (await issue(r6.key))?.attachments.length === 1, JSON.stringify((await issue(r6.key))?.attachments.map((a) => a.name)));
+      await setMock({ attachDelay: 0 });
+
+      // B1(완료) — 완료로 바꿀 전환이 없다 · 전환 화면에 필요한 칸(400): 다시 넣지 않고 로컬 완료는 그대로, Jira 상태가 바뀌면 Jira 를 따른다
+      const c7 = await save({ title: '전환 없음' });
+      const k7 = (await send(c7.id)).key;
+      await setMock({ noDone: true });
+      w0 = swWarns.length;
+      await msg({ t: 'done', id: c7.id, on: true });
+      const h7 = await until(async () => ((await get(c7.id))?.jira?.doneHold === 'new' ? get(c7.id) : null), 6000);
+      check('전환 없음 — wantDone 을 걷고 doneHold, 로컬 완료는 그대로 · 한 줄 없음 · warn', !!h7?.done && h7.jira?.wantDone === undefined && (await issue(k7))?.status === '해야 할 일' && !(await errLine()) && (await swWarned(w0, '완료를 Jira 상태로 넣을 수 없다', k7)) && (await swWarned(w0, '맞는 전환이 없다', k7)), JSON.stringify(h7?.jira));
+      l0 = await logLen();
+      await syncSite();
+      check('전환 없음 — 동기화가 다시 넣지 않고(전환 POST 0) 로컬 완료를 덮지 않는다', !!(await get(c7.id))?.done && (await logSince(l0)).filter((l) => l.path.startsWith(`/rest/api/3/issue/${k7}/transitions`)).length === 0);
+      await setMock({ noDone: false, status: { key: k7, name: '진행 중' } });
+      await syncSite();
+      const f7 = await get(c7.id);
+      check('Jira 에서 상태를 바꾸면 — 그때부터 Jira 를 따른다 (완료 풀림 · doneHold 걷음)', !f7?.done && f7?.jira?.doneHold === undefined && f7?.jira?.status === '진행 중', JSON.stringify(f7?.jira));
+      const c8 = await save({ title: '전환 400' });
+      const k8 = (await send(c8.id)).key;
+      await setMock({ transitionStatus: 400 });
+      w0 = swWarns.length;
+      await msg({ t: 'done', id: c8.id, on: true });
+      const h8 = await until(async () => ((await get(c8.id))?.jira?.doneHold !== undefined ? get(c8.id) : null), 6000);
+      check('전환이 400(필요한 칸) — 다시 넣지 않고 로컬 완료는 그대로 · warn [HTTP 400]', !!h8?.done && h8.jira?.wantDone === undefined && (await swWarned(w0, '완료를 Jira 상태로 넣을 수 없다', k8, 'HTTP 400')), JSON.stringify(h8?.jira));
+      await setMock({ transitionStatus: 0 });
+      await msg({ t: 'done', id: c8.id, on: false });
+      await msg({ t: 'done', id: c8.id, on: true });
+      check('다시 완료를 누르면 다시 넣는다 — 이번에는 완료', !!(await until(async () => ((await issue(k8))?.status === '완료' && (await get(c8.id))?.jira?.doneHold === undefined && (await get(c8.id))?.jira?.wantDone === undefined ? true : null), 6000)), JSON.stringify((await get(c8.id))?.jira));
+
+      // B1(지워진 이슈) — 넣을 것이 남은 채 지워져도 그 Comment 만 gone, 나머지 동기화는 돈다
+      const c9 = await save({ title: '지워질 이슈' });
+      const k9 = (await send(c9.id)).key;
+      const c10 = await save({ title: '이웃 이슈' });
+      const k10 = (await send(c10.id)).key;
+      await setMock({ remove: k9 });
+      w0 = swWarns.length;
+      await msg({ t: 'done', id: c9.id, on: true });
+      const g9 = await until(async () => ((await get(c9.id))?.jira?.gone ? get(c9.id) : null), 6000);
+      check('완료를 넣다 404(로그인한 채) — gone · 로컬 완료 그대로 · 한 줄 없음 · warn', !!g9?.done && !(await errLine()) && (await swWarned(w0, 'Jira 에 이슈가 없다', k9)), JSON.stringify(g9?.jira));
+      await setMock({ status: { key: k10, name: '완료' } });
+      l0 = await logLen();
+      await msg({ t: 'update', id: c9.id, title: '지워진 뒤 고침' });
+      const sy9 = await syncSite();
+      await wait(300);
+      check('gone 이 섞여도 동기화는 끝까지 — 이웃 이슈 완료가 들어온다, gone 이슈에는 요청 없음', !!sy9.ok && !!(await get(c10.id))?.done && (await logSince(l0)).every((l) => !l.path.includes(k9)), JSON.stringify({ sy9, req: (await logSince(l0)).filter((l) => l.path.includes(k9)) }));
+      const c11 = await save({ title: '답글 남은 채 지워짐' });
+      const k11 = (await send(c11.id)).key;
+      await setMock({ commentStatus: 503 });
+      w0 = swWarns.length;
+      await msg({ t: 'reply', id: c11.id, body: '못 간 답글' });
+      check('답글 503 — 다음 동기화 때 다시 (한 줄 없음) · warn', (await swWarned(w0, '답글 → Jira 댓글', '넣지 못했다')) && !(await errLine()) && !(await get(c11.id))?.replies[0]?.jira, swWarns.slice(w0).join('\n'));
+      await setMock({ commentStatus: 0, remove: k11 });
+      w0 = swWarns.length;
+      const sy11 = await syncSite();
+      check('동기화 중 404(답글 넣기) — 그 Comment 만 gone, 동기화는 성공 · warn', !!sy11.ok && !!(await get(c11.id))?.jira?.gone && (await swWarned(w0, '동기화', 'Jira 에 이슈가 없다', k11)), JSON.stringify({ sy11, jira: (await get(c11.id))?.jira }));
+
+      // B1(답글) — Jira 가 받지 않는 답글(400)은 다시 넣지 않는다
+      const c12 = await save({ title: '답글 거절' });
+      const k12 = (await send(c12.id)).key;
+      await setMock({ commentStatus: 400 });
+      w0 = swWarns.length;
+      await msg({ t: 'reply', id: c12.id, body: '거절될 답글' });
+      const b12 = await until(async () => ((await get(c12.id))?.jira?.badReplies?.length ? get(c12.id) : null), 6000);
+      await setMock({ commentStatus: 0 });
+      l0 = await logLen();
+      await syncSite();
+      check('답글 400 — badReplies 에 두고 동기화가 다시 넣지 않는다 · warn', !!b12 && b12.jira?.badReplies?.[0] === b12.replies[0].id && (await cmtPosts(k12, l0)) === 0 && (await swWarned(w0, '답글을 댓글로 받지 않는다', k12)), JSON.stringify(b12?.jira));
+
+      // B12 — 찾기를 보낸 뒤 완료를 바꿨다: 찾기 결과(그 전 모습)로 완료를 풀지 않는다
+      const c13 = await save({ title: '찾기 뒤 완료' });
+      const k13 = (await send(c13.id)).key;
+      await setMock({ searchDelay: 1500 });
+      l0 = await logLen();
+      const sy13 = syncSite();
+      await until(async () => ((await logSince(l0)).some((l) => l.path.startsWith('/rest/api/3/search')) ? true : null), 6000);
+      await msg({ t: 'done', id: c13.id, on: true });
+      await until(async () => ((await issue(k13))?.status === '완료' ? true : null), 6000);
+      await sy13;
+      const s13 = await get(c13.id);
+      check('찾기 뒤에 넣은 완료 — 늦게 온 찾기 결과로 풀지 않는다', !!s13?.done && s13.jira?.status === '완료' && s13.jira?.cat === 'done', JSON.stringify({ done: s13?.done, jira: s13?.jira }));
+      await setMock({ searchDelay: 0 });
+
+      // B7 · B13 — 120개: 50개씩 찾고, 동기화 한 번에 패널 방송은 한 번
+      const MANY = 'https://many.example.com';
+      const manyPage = `${MANY}/list`;
+      await setMaps([MAP, { ...MAP, site: MANY }]);
+      const gm = await sw<{ id: string }>(e, 'addGroup', manyPage, '많이');
+      for (let i = 0; i < 120; i++) await sw<C>(e, 'save', { url: manyPage, page: manyPage, title: `많은 Comment ${i + 1}`, body: '본문', group: gm.id });
+      const gr = await msg<{ sent: string[]; errors: string[] }>({ t: 'jiraSendGroup', group: gm.id, mode: 'label' });
+      check('준비 — 120개 보내기', gr.sent?.length === 120 && !gr.errors.length, JSON.stringify({ n: gr.sent?.length, e: gr.errors }));
+      await setMock({ statuses: gr.sent.map((key) => ({ key, name: '완료' })) });
+      await panel.evaluate(() => {
+        const w = window as unknown as { __chg: string[] };
+        w.__chg = [];
+        chrome.runtime.onMessage.addListener((m: { t?: string; page?: string }) => {
+          if (m?.t === 'changed') w.__chg.push(m.page ?? '');
+        });
+      });
+      l0 = await logLen();
+      const syM = await syncSite(MANY);
+      await wait(600);
+      const manyC = (await sw<Cx[]>(e, 'jiraSent')).filter((c) => (c as unknown as { page: string }).page === manyPage);
+      const searches = (await logSince(l0)).filter((l) => l.path.startsWith('/rest/api/3/search'));
+      const perQ = searches.map((l) => decodeURIComponent(/jql=([^&]*)/.exec(l.path)?.[1] ?? '').split(',').length);
+      const chg = await panel.evaluate(() => (window as unknown as { __chg: string[] }).__chg);
+      check('120개 — 모두 동기화(완료), 찾기는 50개씩(maxResults ≤ 50)', !!syM.ok && syM.changed === 120 && manyC.length === 120 && manyC.every((c) => !!c.done) && searches.length === 3 && searches.every((l) => Number(/maxResults=(\d+)/.exec(l.path)?.[1] ?? 999) <= 50) && Math.max(...perQ) <= 50, JSON.stringify({ syM, n: manyC.length, done: manyC.filter((c) => c.done).length, q: searches.length, perQ }));
+      check('120개 바뀜 — 패널 방송은 그 페이지에 한 번', chg.filter((p) => p === manyPage).length === 1, JSON.stringify(chg));
+      const dead = gr.sent.slice(10, 13);
+      await setMock({ removeAll: dead });
+      l0 = await logLen();
+      w0 = swWarns.length;
+      const syD = await syncSite(MANY);
+      const since = await logSince(l0);
+      const goneN = (await sw<Cx[]>(e, 'jiraSent')).filter((c) => c.jira?.gone && dead.includes(c.jira.key)).length;
+      check('지워진 키 3 — 그 셋만 하나씩 보고(GET 3) gone, 나머지는 찾기로 · 동기화 성공', !!syD.ok && goneN === 3 && since.filter((l) => l.method === 'GET' && /^\/rest\/api\/3\/issue\/QA-\d+\?/.test(l.path)).length === 3 && since.length <= 12 && (await swWarned(w0, 'Jira 에 이슈가 없다', dead[0])), JSON.stringify({ syD, goneN, req: since.map((l) => `${l.method} ${l.path.slice(0, 60)}`) }));
+      l0 = await logLen();
+      await syncSite(MANY);
+      check('다음 동기화 — gone 키는 찾지도 묻지도 않는다', (await logSince(l0)).every((l) => dead.every((k) => !l.path.includes(k))));
+      await setMaps([MAP]);
+
+      // B2 · B8 — 로그인이 끝났는데 Jira 가 404(없거나 볼 권한 없음)를 준다: 지우지 않고 로그인을 묻는다, 토큰이 있으면 토큰으로
+      const gp = await sw<{ id: string }>(e, 'addGroup', rootPage, '상위로');
+      await save({ title: '상위 아래', group: gp.id });
+      const gpr = await msg<{ parent?: { key: string } }>({ t: 'jiraSendGroup', group: gp.id, mode: 'parent' });
+      check('준비 — 상위 이슈로 보낸 그룹', !!gpr.parent?.key, JSON.stringify(gpr));
+      await lp.goto(`${jira.url}/logout`);
+      await setMock({ anon404: true });
+      w0 = swWarns.length;
+      const o1 = await msg<{ url?: string; error?: string; gone?: boolean }>({ t: 'jiraOpen', id: c1.id });
+      check('익명 404 — 열기: 지우지 않는다(보낸 채), 주소는 그대로 · warn', !o1.gone && o1.url === r1.url && o1.error === '로그인 필요' && !!(await get(c1.id))?.jira && !(await get(c1.id))?.jira?.gone && (await swWarned(w0, '확인하지 못했다', k1)), JSON.stringify(o1));
+      const og = await msg<{ url?: string; error?: string; gone?: boolean }>({ t: 'jiraOpen', group: gp.id });
+      const gStore = ((await e.sw.evaluate(() => chrome.storage.local.get('jira'))).jira as { groups: Record<string, unknown> }).groups;
+      check('익명 404 — 그룹의 상위 이슈도 지우지 않는다', !og.gone && !!og.url && !!gStore[gp.id], JSON.stringify(og));
+      w0 = swWarns.length;
+      const syA = await syncSite();
+      await page.bringToFront();
+      await onSite();
+      await panel.evaluate(() => (globalThis as unknown as { __jiraSync: () => Promise<void> }).__jiraSync());
+      const lineA = await until(() => panel.$('#jira-line:not([hidden]) .jl-login:not([hidden])'), 6000);
+      const goneAny = (await sw<Cx[]>(e, 'jiraSent')).filter((c) => c.jira?.gone && ![k9, k11, ...dead].includes(c.jira.key)).map((c) => c.jira!.key);
+      check('익명 404 — 동기화: "로그인 필요" 한 줄 + Jira Login, 어느 것도 gone 으로 만들지 않는다', syA.error === 'Jira 동기화 실패 — 로그인 필요' && syA.login === jira.url && !!lineA && !goneAny.length && (await swWarned(w0, 'Jira 동기화 실패', '로그인 필요')), JSON.stringify({ syA, goneAny, line: await panel.textContent('#jira-line') }));
+      const host = new URL(jira.url).host;
+      await e.sw.evaluate((h) => chrome.storage.local.set({ jiraAuth: { [h]: { email: 'hong@example.com', token: 'tok' } } }), host);
+      l0 = await logLen();
+      const o2 = await msg<{ url?: string; error?: string; gone?: boolean }>({ t: 'jiraOpen', id: c1.id });
+      check('익명 404 + 개인 토큰 — 토큰으로 다시 보고 연다 (지우지 않는다)', !o2.gone && !o2.error && o2.url === r1.url && !!(await get(c1.id))?.jira && (await logSince(l0)).some((l) => l.path.startsWith(`/rest/api/3/issue/${k1}`) && l.auth === 'token'), JSON.stringify({ o2, log: (await logSince(l0)).map((l) => `${l.method} ${l.path} ${l.auth}`) }));
+      await e.sw.evaluate(() => chrome.storage.local.remove('jiraAuth'));
+      await setMock({ anon404: false });
+      await lp.goto(`${jira.url}/login`);
+      await page.bringToFront();
+      const syB = await syncSite();
+      check('다시 로그인 — 동기화 성공 · 한 줄이 사라진다', !!syB.ok && !!(await until(async () => ((await panel.isHidden('#jira-line')) ? true : null), 6000)), JSON.stringify(syB));
+
+      // B14 — SSO 프록시가 200 HTML(로그인 화면)을 준다: JSON 오류가 아니라 "로그인 필요"
+      await setMock({ html200: true });
+      w0 = swWarns.length;
+      const syH = await syncSite();
+      const chk = await msg<{ error?: string; login?: string }>({ t: 'jiraCheck', map: MAP });
+      await panel.evaluate(() => (globalThis as unknown as { __jiraSync: () => Promise<void> }).__jiraSync());
+      const lineH = await until(async () => ((await panel.isVisible('#jira-line .jl-login')) ? panel.textContent('#jira-line .jl-text') : null), 6000);
+      check('SSO 200 HTML — 동기화 · 연결 확인 모두 "로그인 필요" + Jira Login (JSON 오류 없음) · warn', syH.error === 'Jira 동기화 실패 — 로그인 필요' && syH.login === jira.url && chk.error === '로그인 필요' && chk.login === jira.url && lineH === 'Jira 동기화 실패 — 로그인 필요' && (await swWarned(w0, '웹 페이지를 돌려줬다')), JSON.stringify({ syH, chk, lineH }));
+      await setMock({ html200: false });
+      const syH2 = await syncSite();
+      check('SSO 가 풀리면 — 동기화 성공 · 한 줄 사라짐', !!syH2.ok && !!(await until(async () => ((await panel.isHidden('#jira-line')) ? true : null), 6000)), JSON.stringify(syH2));
+
+      // B10 — Jira 주소를 바꾸면 그 Jira 의 것이 아닌 유형 · 라벨 칸 여부 · 프로젝트를 걷는다 (붙여 넣은 주소에 프로젝트가 있으면 그것)
+      const B10 = 'https://b10.example.com';
+      await setMaps([MAP, { ...MAP, site: B10 }]);
+      await panel.click('#settings');
+      const row10 = `.map[data-site="${B10}"]`;
+      await until(async () => ((await panel.$$(`${row10} .j-type option`)).length > 1 ? true : null), 6000);
+      await wait(300);
+      await panel.fill(`${row10} .j-base`, 'http://127.0.0.1:9/');
+      await panel.press(`${row10} .j-base`, 'Tab');
+      const m10 = await until(async () => (await maps()).find((m) => m.site === B10 && m.base === 'http://127.0.0.1:9') ?? null, 4000);
+      check('Jira 주소를 바꾸면 — 프로젝트 · 유형 · 유형 이름 · 라벨 칸 여부를 걷는다', !!m10 && m10.project === '' && m10.type === '' && m10.typeName === undefined && m10.hasLabels === undefined, JSON.stringify(m10));
+      await panel.fill(`${row10} .j-base`, `${jira.url}/browse/NOL-5`);
+      await panel.press(`${row10} .j-base`, 'Tab');
+      const m10b = await until(async () => (await maps()).find((m) => m.site === B10 && m.base === jira.url) ?? null, 4000);
+      check('Jira 화면 주소를 붙여 넣으면 — 그 안의 프로젝트로', !!m10b && m10b.project === 'NOL' && m10b.type === '', JSON.stringify(m10b));
+      await panel.fill(`${row10} .j-base`, `${jira.url}/`);
+      await panel.press(`${row10} .j-base`, 'Tab');
+      await wait(400);
+      check('같은 Jira 주소를 다시 넣으면 — 걷지 않는다', (await maps()).find((m) => m.site === B10)?.project === 'NOL');
+      await panel.keyboard.press('Escape');
+      await setMaps([MAP]);
+
+      // B11 — service worker 가 답하지 않는다(다시 켜지는 중): 여러 개는 카드마다 실패, 하나는 한 줄, 동기화는 조용히 — 멈춰 서지 않는다
+      const ca = await save({ title: '끊김 A' });
+      const cb = await save({ title: '끊김 B' });
+      await page.bringToFront();
+      await until(() => panel.$(`.card[data-id="${cb.id}"]`), 6000);
+      // 글로 넘긴다 — evaluate 안에서 함수를 칸에 넣으면 tsx 가 __name 을 끼워 넣는다
+      await panel.evaluate(`(() => {
+        const real = chrome.runtime.sendMessage.bind(chrome.runtime);
+        window.__realSend = real;
+        Object.defineProperty(chrome.runtime, 'sendMessage', { configurable: true, writable: true, value: (m) => (m && (m.t === 'jiraSend' || m.t === 'jiraSync') ? Promise.reject(new Error('Could not establish connection. Receiving end does not exist.')) : real(m)) });
+      })()`);
+      let p0 = panelWarns.length;
+      await panel.click('#sel-mode');
+      await panel.click(`.card[data-id="${ca.id}"] .sel`);
+      await panel.click(`.card[data-id="${cb.id}"] .sel`);
+      await panel.click('#sel-send');
+      const bad2 = await until(async () => {
+        const t = await panel.$$eval('.card .sst.err', (x) => x.map((s) => s.textContent ?? ''));
+        return t.length === 2 && !(await panel.$eval('#sel-mode', (b) => (b as HTMLButtonElement).disabled)) ? t : null;
+      }, 6000);
+      check('끊김 — 여러 개: 카드마다 "실패 : …", 대기중으로 남지 않고 선택 단추가 다시 켜진다 · warn', !!bad2 && bad2.every((t) => t.startsWith('실패 : 확장과 연결이 끊겼습니다')) && (await warnedIn(panelWarns, p0, 'service worker 에 보내지 못했다', 'jiraSend', 'Receiving end does not exist')) && (await warnedIn(panelWarns, p0, '여러 개 보내기', ca.id)), JSON.stringify({ bad2, w: panelWarns.slice(p0) }));
+      await panel.click('#sel-mode');
+      await until(async () => ((await panel.$$('.card .sel')).length === 0 ? true : null), 3000);
+      p0 = panelWarns.length;
+      await panel.click(`.card[data-id="${ca.id}"] .btn.jira`);
+      await until(() => panel.$('.jpop.send-pop'), 3000);
+      await panel.click('.jpop button[type=submit]');
+      const one = await until(async () => (!(await panel.$('.jpop')) && (await panel.isVisible('#jira-line')) ? panel.textContent('#jira-line .jl-text') : null), 6000);
+      check('끊김 — 하나 보내기: 창이 닫히고 "보내는 중…" 에 멈추지 않는다, 한 줄 · warn', !!one && one.includes('확장과 연결이 끊겼습니다') && (await warnedIn(panelWarns, p0, 'Jira로 보내지 못했다', ca.id)), JSON.stringify({ one, w: panelWarns.slice(p0) }));
+      p0 = panelWarns.length;
+      const synced = await panel.evaluate(async () => {
+        await (globalThis as unknown as { __jiraSync: () => Promise<void> }).__jiraSync();
+        return true;
+      });
+      check('끊김 — 동기화: 던지지 않고 끝난다(처리 안 된 거부 없음) · warn', synced && (await warnedIn(panelWarns, p0, 'jiraSync')), JSON.stringify(panelWarns.slice(p0)));
+      await panel.evaluate(() => {
+        const real = (window as unknown as { __realSend: unknown }).__realSend;
+        Object.defineProperty(chrome.runtime, 'sendMessage', { value: real, configurable: true, writable: true });
+      });
+      const ra = await send(ca.id);
+      check('다시 이어지면 — 보내기 성공', /^QA-\d+$/.test(ra.key ?? ''), JSON.stringify(ra));
 
       check('패널 — 오류 없음', !errs.length, errs.join(' / '));
     },

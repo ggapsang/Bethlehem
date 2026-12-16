@@ -22,6 +22,19 @@ export let store: JiraStore = { maps: [], groups: {}, deploy: {}, who: {} };
 
 type Err = { error: string; login?: string };
 const isErr = (x: unknown): x is Err => !!x && typeof x === 'object' && 'error' in x;
+/** 실패를 남긴다 — 화면에 띄우지 않는 것도 여기에는 꼭 (원인 · 값) */
+const warn = (what: string, ...v: unknown[]) => console.warn(`테라리움: ${what}`, ...v);
+/** service worker 에 묻는다 — 다시 켜지는 중이라 답이 없거나 끊겨도 던지지 않고 오류로 돌려준다 (부른 곳이 멈춰 서지 않게) */
+async function ask<T>(m: ToWorker): Promise<T | Err> {
+  try {
+    const r = await ctx.send<T | Err | undefined>(m);
+    if (r != null) return r;
+    warn('service worker 가 답하지 않았다', m.t);
+  } catch (e) {
+    warn('service worker 에 보내지 못했다', m.t, (e as Error)?.message ?? String(e));
+  }
+  return { error: '확장과 연결이 끊겼습니다 — 다시 누릅니다' };
+}
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
@@ -51,7 +64,10 @@ export const mapOf = (site: string): JiraMap | undefined => store.maps.find((m) 
 const askHost = (base: string): Promise<boolean> => {
   const b = jiraBase(base);
   if (!b) return Promise.resolve(false);
-  return chrome.permissions.request({ origins: [`${new URL(b).origin}/*`] }).catch(() => false);
+  return chrome.permissions.request({ origins: [`${new URL(b).origin}/*`] }).catch((e: Error) => {
+    warn('Jira 주소 권한을 묻지 못했다', b, e?.message ?? String(e));
+    return false;
+  });
 };
 const openTab = (url: string) => void chrome.tabs.create({ url });
 
@@ -126,7 +142,8 @@ function syncNow(): Promise<void> {
   if (!site || !mapOf(site)) return Promise.resolve();
   running = (async () => {
     try {
-      await ctx.send({ t: 'jiraSync', site });
+      // 막힌 이유(로그인 …)는 service worker 가 jiraErr 로 — 여기서는 끊긴 것만 (ask 가 남긴다)
+      await ask({ t: 'jiraSync', site });
     } finally {
       running = null;
       if (again) {
@@ -188,8 +205,12 @@ export function closeSheet(): void {
 
 async function preload(m: JiraMap): Promise<void> {
   const base = jiraBase(m.base);
-  if (!base || !(await chrome.permissions.contains({ origins: [`${new URL(base).origin}/*`] }).catch(() => false))) return;
-  await loadLists(m.site);
+  if (!base) return;
+  const ok = await chrome.permissions.contains({ origins: [`${new URL(base).origin}/*`] }).catch((e: Error) => {
+    warn('Jira 주소 권한을 확인하지 못했다 — 목록을 미리 불러오지 않는다', base, e?.message ?? String(e));
+    return false;
+  });
+  if (ok) await loadLists(m.site);
 }
 /** 프로젝트 목록 · 그 프로젝트의 이슈 유형(라벨 칸 여부) */
 async function loadLists(site: string): Promise<void> {
@@ -198,8 +219,10 @@ async function loadLists(site: string): Promise<void> {
   const base = jiraBase(m.base);
   if (!base) return;
   const st = rows.get(site) ?? {};
-  const pr = await ctx.send<{ list: { key: string; name: string }[] } | Err>({ t: 'jiraProjects', base });
-  if (!isErr(pr)) st.projects = pr.list;
+  const pr = await ask<{ list: { key: string; name: string }[] }>({ t: 'jiraProjects', base });
+  // 못 불러오면 프로젝트 키를 쳐 넣는 칸 그대로
+  if (isErr(pr)) warn('프로젝트 목록을 불러오지 못했다 — 키를 쳐 넣는 칸으로 둔다', site, base, pr.error);
+  else st.projects = pr.list;
   rows.set(site, st);
   // 프로젝트 칸에 키 대신 이름(예: "모두의 AI 공장장")을 쳐 두었으면 불러온 목록에서 그 이름의 키로 바꾼다
   const typed = m.project.trim();
@@ -216,16 +239,18 @@ async function loadTypes(site: string): Promise<void> {
   let m = mapOf(site);
   if (!m?.project.trim()) return;
   const st = rows.get(site) ?? {};
-  const r = await ctx.send<{ types: { id: string; name: string; level: number }[]; hasLabels?: boolean } | Err>({ t: 'jiraMeta', base: m.base, project: m.project, ...(m.type ? { type: m.type } : {}) });
-  if (!isErr(r)) {
+  const r = await ask<{ types: { id: string; name: string; level: number }[]; hasLabels?: boolean }>({ t: 'jiraMeta', base: m.base, project: m.project, ...(m.type ? { type: m.type } : {}) });
+  if (isErr(r)) warn('이슈 유형을 불러오지 못했다 — 고른 유형을 그대로 둔다', site, m.project, r.error);
+  else {
     st.types = r.types;
     const keep = r.types.find((t) => t.id === m!.type);
     const pick = keep ?? r.types.find((t) => t.level === 0) ?? r.types[0];
     m = await setMap(site, { ...(pick ? { type: pick.id, typeName: pick.name } : {}), ...(r.hasLabels !== undefined ? { hasLabels: r.hasLabels } : {}) });
     // 유형을 바꿔 골랐으면 그 유형의 라벨 칸을 다시 본다
     if (pick && !keep && m.type) {
-      const r2 = await ctx.send<{ hasLabels?: boolean } | Err>({ t: 'jiraMeta', base: m.base, project: m.project, type: m.type });
-      if (!isErr(r2) && r2.hasLabels !== undefined) await setMap(site, { hasLabels: r2.hasLabels });
+      const r2 = await ask<{ hasLabels?: boolean }>({ t: 'jiraMeta', base: m.base, project: m.project, type: m.type });
+      if (isErr(r2)) warn('고른 유형의 라벨 칸을 알아보지 못했다', site, m.type, r2.error);
+      else if (r2.hasLabels !== undefined) await setMap(site, { hasLabels: r2.hasLabels });
     }
   }
   rows.set(site, st);
@@ -248,7 +273,7 @@ async function check(site: string, asked: Promise<boolean>): Promise<void> {
     Object.assign(st, { state: 'err', text: 'Jira 주소 권한을 받지 못했습니다' });
     return void drawSheet();
   }
-  const r = await ctx.send<{ ok: true; projectName: string; user: string } | Err>({ t: 'jiraCheck', map: m });
+  const r = await ask<{ ok: true; projectName: string; user: string }>({ t: 'jiraCheck', map: m });
   if (isErr(r)) Object.assign(st, { state: 'err', text: r.login ? '로그인 필요' : r.error, login: r.login });
   else {
     Object.assign(st, { state: 'ok', text: ['연결됨', r.projectName || m.project, r.user].filter(Boolean).join(' · ') });
@@ -379,8 +404,12 @@ function row(m: JiraMap, cur: boolean, tok: JiraToken | undefined): HTMLElement 
     const b = jiraBase(baseIn.value) || baseIn.value.trim();
     // Jira 화면 주소를 통째로 붙여 넣었으면 그 안의 프로젝트 키(/projects/MODU/ · /browse/MODU-3)로 프로젝트 칸을 채운다
     const k = /\/(?:projects|browse)\/([A-Z][A-Z0-9_]+)(?:[-/?#]|$)/i.exec(baseIn.value)?.[1]?.toUpperCase();
+    const cur = mapOf(m.site) ?? m;
+    const was = jiraBase(cur.base) || cur.base.trim();
     rows.set(m.site, {});
-    await setMap(m.site, { base: b, ...(k && !m.project.trim() ? { project: k } : {}) });
+    // 다른 Jira 로 바꿨다 — 그 Jira 의 프로젝트 · 유형 id · 라벨 칸 여부가 아니다 (그대로 두면 보낼 때 400). 붙여 넣은 주소에 프로젝트가 있으면 그것으로
+    if (was && was !== b) await setMap(m.site, { base: b, project: k ?? '', projectName: undefined, type: '', typeName: undefined, hasLabels: undefined });
+    else await setMap(m.site, { base: b, ...(k && !cur.project.trim() ? { project: k } : {}) });
     await drawSheet();
   };
   grid.append(el('span', 'lbl', 'Jira 주소'), baseIn);
@@ -421,8 +450,9 @@ function row(m: JiraMap, cur: boolean, tok: JiraToken | undefined): HTMLElement 
   type.onchange = async () => {
     const t = types.find((x) => x.id === type.value);
     await setMap(m.site, { type: type.value, typeName: t?.name });
-    const r = await ctx.send<{ hasLabels?: boolean } | Err>({ t: 'jiraMeta', base: m.base, project: m.project, type: type.value });
-    if (!isErr(r) && r.hasLabels !== undefined) await setMap(m.site, { hasLabels: r.hasLabels });
+    const r = await ask<{ hasLabels?: boolean }>({ t: 'jiraMeta', base: m.base, project: m.project, type: type.value });
+    if (isErr(r)) warn('고른 유형의 라벨 칸을 알아보지 못했다', m.site, type.value, r.error);
+    else if (r.hasLabels !== undefined) await setMap(m.site, { hasLabels: r.hasLabels });
     await drawSheet();
   };
   grid.append(el('span', 'lbl', '이슈 유형'), type);
@@ -723,9 +753,12 @@ export function openSendPop(anchor: HTMLElement, c: ExtComment, no: number): voi
         closePop();
         return failLine({ error: 'Jira 주소 권한을 받지 못했습니다' });
       }
-      const r = await ctx.send<{ key: string; url: string; failed: string[]; already?: boolean; parentDropped?: boolean } | Err>({ t: 'jiraSend', id: c.id });
+      const r = await ask<{ key: string; url: string; failed: string[]; already?: boolean; parentDropped?: boolean }>({ t: 'jiraSend', id: c.id });
       closePop();
-      if (isErr(r)) return failLine(r);
+      if (isErr(r)) {
+        warn('Jira로 보내지 못했다', c.id, r.error);
+        return failLine(r);
+      }
       setLine('');
       const extra = [r.failed.length ? `첨부를 올리지 못했습니다 — ${r.failed.join(', ')}` : '', r.parentDropped ? 'Jira 가 상위 이슈 연결을 받지 않아 연결 없이 만들었습니다' : ''].filter(Boolean);
       ctx.say(`${r.already ? '이미 보낸 Comment' : 'Jira로 보냄'} — #${no} → ${r.key}${extra.length ? `\n${extra.join('\n')}` : ''}`, !!r.failed.length);
@@ -737,12 +770,18 @@ export function openSendPop(anchor: HTMLElement, c: ExtComment, no: number): voi
 
 /** 보낸 이슈 열기 — 지워졌으면 알리고 'Jira로 보내기' 로 */
 export async function openClicked(c: ExtComment): Promise<void> {
-  const r = await ctx.send<{ url: string; error?: string } | { gone: true; key: string } | Err>({ t: 'jiraOpen', id: c.id });
+  const r = await ask<{ url: string; error?: string } | { gone: true; key: string }>({ t: 'jiraOpen', id: c.id });
   if ('gone' in r && r.gone) {
     ctx.say(`Jira 에 이슈 ${r.key} 가 없습니다 — 'Jira로 보내기'로 돌아갑니다`, true);
     return ctx.render();
   }
-  if (isErr(r) && !('url' in r)) return failLine(r);
+  if (isErr(r) && !('url' in r)) {
+    // 끊겼어도 이슈 주소는 안다 — 그대로 연다
+    warn('Jira 이슈를 확인하지 못했다 — 기억한 주소로 연다', c.jira?.key, r.error);
+    if (c.jira) return openTab(c.jira.url);
+    return failLine(r);
+  }
+  // 로그인이 필요하면 그 탭에서 Jira 가 묻는다 (service worker 가 이유를 남겼다)
   openTab((r as { url: string }).url);
 }
 
@@ -805,8 +844,10 @@ async function runBatch(ids: string[], asked: Promise<boolean>, h: BatchHooks): 
     const notes: string[] = [];
     for (let i = 0; i < ids.length; i++) {
       const id = ids[i]!;
-      const r = await ctx.send<{ key: string; url: string; failed: string[]; already?: boolean; parentDropped?: boolean } | Err>({ t: 'jiraSend', id });
+      // ask 는 던지지 않는다 — service worker 가 다시 켜지는 중이어도 이 카드는 실패, 다음 카드로
+      const r = await ask<{ key: string; url: string; failed: string[]; already?: boolean; parentDropped?: boolean }>({ t: 'jiraSend', id });
       if (isErr(r)) {
+        warn('여러 개 보내기 — 이 Comment 는 보내지 못했다', id, r.error);
         if (r.login) login = r;
         h.result(id, false, reasonOf(r.error), i + 1, ids.length);
         continue;
@@ -844,13 +885,18 @@ export function groupButton(g: Group): HTMLButtonElement {
   return b;
 }
 async function openGroupClicked(g: Group): Promise<void> {
-  const r = await ctx.send<{ url: string; error?: string } | { gone: true; key: string } | Err>({ t: 'jiraOpen', group: g.id });
+  const r = await ask<{ url: string; error?: string } | { gone: true; key: string }>({ t: 'jiraOpen', group: g.id });
   if ('gone' in r && r.gone) {
     await loadJira();
     ctx.say(`Jira 에 이슈 ${r.key} 가 없습니다 — 그룹 보내기로 돌아갑니다`, true);
     return ctx.render();
   }
-  if (isErr(r) && !('url' in r)) return failLine(r);
+  if (isErr(r) && !('url' in r)) {
+    const p = store.groups[g.id];
+    warn('그룹의 상위 이슈를 확인하지 못했다 — 기억한 주소로 연다', p?.key, r.error);
+    if (p) return openTab(p.url);
+    return failLine(r);
+  }
   openTab((r as { url: string }).url);
 }
 
@@ -937,9 +983,12 @@ async function openGroupPop(anchor: HTMLElement, g: Group): Promise<void> {
         closePop();
         return failLine({ error: 'Jira 주소 권한을 받지 못했습니다' });
       }
-      const r = await ctx.send<{ sent: string[]; skipped: number; parent?: { key: string }; note?: string; failed: string[]; errors: string[] } | Err>({ t: 'jiraSendGroup', group: g.id, mode });
+      const r = await ask<{ sent: string[]; skipped: number; parent?: { key: string }; note?: string; failed: string[]; errors: string[] }>({ t: 'jiraSendGroup', group: g.id, mode });
       closePop();
-      if (isErr(r)) return failLine(r);
+      if (isErr(r)) {
+        warn('그룹을 Jira로 보내지 못했다', g.id, mode, r.error);
+        return failLine(r);
+      }
       await loadJira();
       setLine('');
       const lines = [`그룹 ‘${g.name}’ — ${r.sent.length}개 보냄${r.parent ? ` · 상위 이슈 ${r.parent.key}` : ''}${r.skipped ? ` · 이미 보낸 ${r.skipped}개는 뺐습니다` : ''}`];

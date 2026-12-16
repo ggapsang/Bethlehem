@@ -27,6 +27,15 @@ export interface ExtJira extends JiraLink {
   wantDone?: boolean;
   /** 제목 · 본문을 고쳤는데 Jira 에 아직 못 넣었다 */
   dirty?: boolean;
+  /** Jira 에 이슈가 없다(로그인한 채 404) — 더 넣지 않고 동기화에서 뺀다. 열 때 다시 확인한다 */
+  gone?: boolean;
+  /** 올리지 못한 첨부 sha → 실패 횟수. 3 이 되면 다시 올리지 않는다 (4xx · 저장소에 없는 파일은 바로 3) */
+  attFail?: Record<string, number>;
+  /** Jira 가 댓글로 받지 않은(4xx) 답글 id — 다시 넣지 않는다 */
+  badReplies?: string[];
+  /** 완료를 Jira 상태로 넣을 수 없었다(전환 없음 · 전환 화면에 필요한 칸 …) — 그때의 Jira 상태 분류.
+   *  Jira 상태 분류가 이것에서 바뀔 때까지 로컬 완료를 Jira 로 덮지 않는다 */
+  doneHold?: string;
 }
 
 /** 그룹 — 링크(page) 안에서만 산다. parent 가 있으면 그 그룹 안의 그룹 (몇 겹이든) */
