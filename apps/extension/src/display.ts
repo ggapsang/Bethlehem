@@ -3,7 +3,8 @@
  * 크롬의 탭 고르기 창으로 탭을 한 번 고르면 패널이 webm 으로 담는다. 조각은 0.5초마다 recdb 에 — 패널을 닫으면 service worker 가 거기까지 저장한다.
  * offscreen 문서의 getDisplayMedia 는 고르기 창이 뜨지 않아(기다리기만 한다) 쓰지 않는다. 비트레이트 · 최소 길이는 탭 녹화와 같다 */
 import { bitrateFor, MAX_W } from '@manna/stage/record';
-import { addChunk, clearChunks } from './recdb';
+import { errText, logged, warn } from './log';
+import { addChunk, clearChunks, countChunks, SLICE_MS, stashChunks, type LeftMeta } from './recdb';
 import type { RecDisplay, RecState, ToWorker } from './shared';
 
 const MIN_MS = 600;
@@ -18,10 +19,27 @@ interface Rec {
   port: chrome.runtime.Port | null;
   ping: number;
   stopping: Promise<RecState | { error: string }> | null;
+  /** 받은 조각 수 · 넣지 못한 조각 수 */
+  got: number;
+  fails: number;
 }
 let cur: Rec | null = null;
 
 export const displayRecording = () => !!cur;
+
+/** 앞 녹화의 조각이 남아 있으면(앞에서 저장하지 못했다) 버리지 않고 끝난 녹화로 옮겨 둔다 — service worker 가 다음에 저장한다.
+ *  보통은 service worker 가 시작 전에 이미 옮겨 두어 없다 */
+async function keepLeftover(): Promise<void> {
+  const n = await countChunks();
+  if (!n) return;
+  const meta = ((await chrome.storage.local.get('recMeta')).recMeta as Partial<LeftMeta> | undefined) ?? {};
+  warn('앞 녹화의 조각이 남아 있다 — 끝난 녹화로 옮겨 둔다', { n, meta });
+  await stashChunks({ ...meta, why: '남은 조각(패널)' }).catch(async (e) => {
+    // 옮기지 못하면 새 녹화와 섞인다(재생되지 않는다) — 남기고 비운다
+    warn('앞 녹화의 조각을 옮기지 못해 비운다', { n, err: errText(e) });
+    await clearChunks();
+  });
+}
 
 /** 고르기 창을 닫았다 — 조용히 끝낸다 */
 export const cancelled = (e: unknown) => /^(NotAllowedError|AbortError)$/.test((e as Error)?.name ?? '');
@@ -42,26 +60,36 @@ export async function startDisplay(want: RecDisplay, fallback: chrome.tabs.Tab |
   const h = s.height ?? want.h;
   // 고른 탭 — 크롬은 고른 탭을 앞으로 가져온다. 그 창의 앞 탭, 웹 페이지가 아니면 누를 때 보던 탭
   await new Promise((ok) => setTimeout(ok, 300));
-  const [front] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => [] as chrome.tabs.Tab[]);
+  const [front] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(logged('화면 공유 — 고른 탭 읽기', [] as chrome.tabs.Tab[]));
   const target = /^https?:/.test(front?.url ?? '') ? front : fallback;
-  await clearChunks();
+  await keepLeftover();
   const type = pickMime();
   const mr = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: bitrateFor(w, h) });
-  const rec: Rec = { mr, stream, started: performance.now(), writes: Promise.resolve(), port: null, ping: 0, stopping: null };
+  const rec: Rec = { mr, stream, started: performance.now(), writes: Promise.resolve(), port: null, ping: 0, stopping: null, got: 0, fails: 0 };
   cur = rec;
   mr.ondataavailable = (e) => {
     if (!e.data.size) return;
     const b = e.data;
-    rec.writes = rec.writes.then(() => addChunk(b)).catch(() => {});
+    const i = rec.got++;
+    // 차례대로 넣는다. 못 넣은 조각은 그 자리가 빈다(그 뒤가 재생되지 않을 수 있다) — 남기고 센다
+    rec.writes = rec.writes.then(() =>
+      addChunk(b).catch((err) => {
+        rec.fails++;
+        warn('화면 공유 녹화 조각을 넣지 못했다', { i, size: b.size, err: errText(err) });
+      }),
+    );
   };
-  mr.start(500);
+  mr.start(SLICE_MS);
   // 공유를 끝냈다(크롬의 '공유 중지' · 탭 닫힘) — 거기까지 저장
-  track.addEventListener('ended', () => void stopDisplay().then(onEnd));
+  track.addEventListener('ended', () => void stopDisplay().then(onEnd, (e: Error) => onEnd(logged('화면 공유 녹화 — 공유가 끝나 멈추기', { error: e.message })(e))));
   const r = await send<RecState | { error: string }>({ t: 'recStarted', ...(target?.id != null ? { tabId: target.id } : {}), w, h });
   if ('error' in r) {
     cur = null;
     mr.stop();
     stream.getTracks().forEach((t) => t.stop());
+    // service worker 가 받지 않았다(이미 녹화 중) — 방금 담기 시작한 조각은 버린다
+    warn('화면 공유 녹화 — service worker 가 시작을 받지 않아 방금 조각을 버린다', r.error);
+    await rec.writes;
     await clearChunks();
     return r;
   }
@@ -94,8 +122,10 @@ export function stopDisplay(): Promise<RecState | { error: string }> {
     });
     rec.stream.getTracks().forEach((t) => t.stop());
     await rec.writes;
+    if (rec.fails) warn('화면 공유 녹화 — 넣지 못한 조각', { fails: rec.fails, chunks: rec.got });
     clearInterval(rec.ping);
-    const r = await send<RecState | { error: string }>({ t: 'recFinish', ms });
+    // 맡기지 못하면 — 아래에서 줄을 끊으면 service worker 가 남은 조각으로 저장한다(port onDisconnect)
+    const r = await send<RecState | { error: string }>({ t: 'recFinish', ms }).catch(logged('화면 공유 녹화 — 저장 맡기기(줄을 끊어 service worker 가 저장)', { on: false } as RecState));
     cur = null;
     rec.port?.disconnect();
     return r;

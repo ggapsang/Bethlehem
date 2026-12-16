@@ -6,6 +6,7 @@
  * 항목은 둘(켜기 · 끄기)이고 지금 탭에 맞는 것만 보인다. 누른 항목의 id 로 무엇을 할지 바로 안다 —
  * service worker 가 막 깨어나 상태를 아직 모를 때도 권한 묻기를 사용자 동작 안에서(await 앞에서) 부를 수 있다.
  * 주소를 못 읽으면(탭이 막 열림) 켜기를 보인다(누르면 activeTab 으로 주소를 안다). */
+import { errText, logged, quiet as quietMsg, warn } from './log';
 
 export interface SiteMenuDeps {
   isEnabled(origin: string): Promise<boolean>;
@@ -36,7 +37,11 @@ const originOf = (url: string): string => {
   }
 };
 const isWeb = (origin: string) => /^https?:/.test(origin);
-const quiet = () => void chrome.runtime.lastError; // 없는 항목 · 같은 id 다시 만들기 — 오류를 삼킨다
+/** 메뉴 만들기 · 고치기의 끝 — 같은 id 다시 만들기(워커가 다시 깨어남) · 없는 항목은 늘 생긴다. 그 밖의 것은 남긴다 */
+const quiet = () => {
+  const e = chrome.runtime.lastError;
+  if (e && !/duplicate id|Cannot find menu item/i.test(e.message ?? '')) warn('메뉴', e.message);
+};
 
 export function initSiteMenu(deps: SiteMenuDeps): void {
   /** 마지막으로 메뉴에 적용한 상태 — 스모크가 읽는다 */
@@ -52,20 +57,20 @@ export function initSiteMenu(deps: SiteMenuDeps): void {
   /** 지금 창의 지금 탭에 맞춘다. 늦게 끝난 이전 호출은 버린다 */
   async function refresh(): Promise<void> {
     const n = ++seq;
-    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => [] as chrome.tabs.Tab[]);
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(logged('메뉴 — 지금 탭 읽기', [] as chrome.tabs.Tab[]));
     const url = tab?.url ?? tab?.pendingUrl;
     const origin = originOf(url ?? '');
     let next: typeof shown;
     if (url === undefined) next = { item: ON, enabled: tab != null, origin: '' }; // 주소를 못 읽는다
     else if (!isWeb(origin)) next = { item: ON, enabled: false, origin };
-    else next = { item: (await deps.isEnabled(origin).catch(() => false)) ? OFF : ON, enabled: true, origin };
-    const rec = recTitle(await deps.recording().catch(() => false));
+    else next = { item: (await deps.isEnabled(origin).catch(logged('메뉴 — 켠 사이트인지 읽기', false, origin))) ? OFF : ON, enabled: true, origin };
+    const rec = recTitle(await deps.recording().catch(logged('메뉴 — 녹화 상태 읽기', false)));
     if (n !== seq) return;
     apply(next);
     shown.rec = rec;
     for (const id of [REC, REC_PAGE]) chrome.contextMenus.update(id, { title: rec }, quiet);
   }
-  const sync = () => void refresh();
+  const sync = () => void refresh().catch(logged('메뉴 고치기', undefined));
 
   const create = () => {
     for (const it of ITEMS) chrome.contextMenus.create({ id: it.id, title: it.title, contexts: ['action'], visible: it.id === ON }, quiet);
@@ -92,21 +97,21 @@ export function initSiteMenu(deps: SiteMenuDeps): void {
   chrome.permissions.onRemoved.addListener(sync);
 
   function click(id: string | number, tab?: chrome.tabs.Tab): void {
-    if ((id === REC || id === REC_PAGE) && tab?.id != null) return void deps.rec(tab.id).catch(() => {}).finally(sync);
+    if ((id === REC || id === REC_PAGE) && tab?.id != null) return void deps.rec(tab.id).catch(logged('메뉴 — 녹화', undefined, { tabId: tab.id, url: tab.url })).finally(sync);
     if ((id !== ON && id !== OFF) || tab?.id == null) return;
     const tabId = tab.id;
     const known = originOf(tab.url ?? '');
     // 권한 묻기는 사용자 동작 안에서만 된다 — await 앞에서 바로. 이미 있으면 묻지 않고 바로 true
-    const asked = id === ON && isWeb(known) ? chrome.permissions.request({ origins: [`${known}/*`] }).catch(() => false) : null;
+    const asked = id === ON && isWeb(known) ? chrome.permissions.request({ origins: [`${known}/*`] }).catch(logged('메뉴 — 사이트 권한 묻기', false, known)) : null;
     void (async () => {
-      const origin = known || originOf((await chrome.tabs.get(tabId).catch(() => null))?.url ?? '');
+      const origin = known || originOf((await chrome.tabs.get(tabId).catch(quietMsg('메뉴 — 탭 읽기', tabId)))?.url ?? '');
       if (!isWeb(origin)) return;
       if (id === ON) {
         await asked; // 거절해도 이번에는 켜진다(activeTab)
         await deps.enable(origin, tabId);
       } else await deps.disable(origin, tabId);
     })()
-      .catch(() => {})
+      .catch((e) => warn(id === ON ? '메뉴 — 이 사이트에서 켜기' : '메뉴 — 이 사이트에서 끄기', errText(e), { tabId, url: tab.url }))
       .finally(sync);
   }
   chrome.contextMenus.onClicked.addListener((info, tab) => click(info.menuItemId, tab));

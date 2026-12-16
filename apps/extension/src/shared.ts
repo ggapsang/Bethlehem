@@ -182,6 +182,9 @@ export interface RecState {
   mode?: 'tab' | 'display';
   w?: number;
   h?: number;
+  /** 녹화를 시작할 때의 주소 · 제목 — 클립은 여기에 단다 (멈출 때 탭이 닫혔거나 다른 곳으로 갔어도) */
+  url?: string;
+  title?: string;
 }
 /** 패널에 화면 공유로 녹화하라 — 크기는 그 탭(기기 픽셀) */
 export interface RecDisplay {
