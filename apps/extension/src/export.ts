@@ -115,6 +115,17 @@ function toAnnotation(c: LinkComment, group?: string, author?: string): Annotati
   if (a.images) a.images = a.images.filter(isRef);
   if (a.clips && !a.clips.length) delete a.clips;
   if (a.images && !a.images.length) delete a.images;
+  delete a.moved;
+  // 답글(옮겨 넣은 Comment)의 그림 · 영상도 같은 규칙으로
+  a.replies = (a.replies ?? []).map((r) => {
+    const x = { ...r };
+    if (x.shot && !isRef(x.shot)) delete x.shot;
+    if (x.clips) x.clips = x.clips.filter(isRef);
+    if (x.images) x.images = x.images.filter(isRef);
+    if (x.clips && !x.clips.length) delete x.clips;
+    if (x.images && !x.images.length) delete x.images;
+    return x;
+  });
   // Jira — 문서에는 이슈 키 · 주소 · 사이트 · 보낸 시각 · 상태만 (확장의 동기화 표시는 걷는다)
   if (c.jira) {
     const { key, url, site, sentAt, status } = c.jira;
@@ -244,24 +255,29 @@ async function encodeParts(data: Blob, enc: BlobEnc): Promise<Blob[]> {
 /** 저장소에 없는 · 읽지 못한 그림 · 영상 자리를 문서에서 뺀다 — 그 Comment 의 글 · 다른 그림은 그대로 */
 function dropRefs(doc: MannaDoc, bad: Map<string, string>): number {
   let n = 0;
-  const gone = (a: Annotation, kind: string, sha: string) => {
-    n++;
-    warn('저장 — 그림 · 영상 자리를 문서에서 뺌', `sha=${sha}`, `comment=${a.id}`, `kind=${kind}`, `cause=${bad.get(sha)}`);
+  /** where — Comment id, 답글이면 Comment id/답글 id */
+  const drop = (m: Pick<Annotation, 'shot' | 'clips' | 'images'>, where: string) => {
+    const gone = (kind: string, sha: string) => {
+      n++;
+      warn('저장 — 그림 · 영상 자리를 문서에서 뺌', `sha=${sha}`, `comment=${where}`, `kind=${kind}`, `cause=${bad.get(sha)}`);
+    };
+    if (m.shot && bad.has(m.shot.sha)) {
+      gone('shot', m.shot.sha);
+      delete m.shot;
+    }
+    if (m.clips) {
+      m.clips = m.clips.filter((c) => !bad.has(c.sha) || (gone('clip', c.sha), false));
+      if (!m.clips.length) delete m.clips;
+    }
+    if (m.images) {
+      m.images = m.images.filter((i) => !bad.has(i.sha) || (gone('image', i.sha), false));
+      if (!m.images.length) delete m.images;
+    }
   };
   for (const s of doc.screens)
     for (const a of s.annotations) {
-      if (a.shot && bad.has(a.shot.sha)) {
-        gone(a, 'shot', a.shot.sha);
-        delete a.shot;
-      }
-      if (a.clips) {
-        a.clips = a.clips.filter((c) => !bad.has(c.sha) || (gone(a, 'clip', c.sha), false));
-        if (!a.clips.length) delete a.clips;
-      }
-      if (a.images) {
-        a.images = a.images.filter((i) => !bad.has(i.sha) || (gone(a, 'image', i.sha), false));
-        if (!a.images.length) delete a.images;
-      }
+      drop(a, a.id);
+      for (const r of a.replies) drop(r, `${a.id}/${r.id}`);
     }
   return n;
 }

@@ -94,9 +94,13 @@ function blobTypes(doc: MannaDoc): Map<string, string> {
       for (const f of Object.values(v.files)) m.set(f.sha, f.type);
       for (const e of v.external) if (e.sha && !e.excluded) m.set(e.sha, e.type ?? 'application/octet-stream');
     }
+    // Comment 와 답글(옮겨 넣은 Comment)의 그림 · 영상
     for (const a of s.annotations) {
-      for (const c of a.clips ?? []) m.set(c.sha, c.type);
-      if (a.shot) m.set(a.shot.sha, 'image/jpeg');
+      for (const x of [a, ...(a.replies ?? [])]) {
+        for (const c of x.clips ?? []) m.set(c.sha, c.type);
+        for (const i of x.images ?? []) m.set(i.sha, i.type);
+        if (x.shot) m.set(x.shot.sha, 'image/jpeg');
+      }
     }
   }
   return m;

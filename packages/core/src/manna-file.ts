@@ -34,14 +34,16 @@ export function scriptSafeJs(js: string): string {
   return js.replace(/<\/(script)/gi, '<\\/$1');
 }
 
-/** 문서가 실제로 참조하는 블롭만 */
+/** 문서가 실제로 참조하는 블롭만 — Comment 와 답글(옮겨 넣은 Comment)의 그림 · 영상 */
 export function referencedShas(doc: MannaDoc): Set<string> {
   const used = new Set<string>();
   for (const s of doc.screens) {
     for (const a of s.annotations) {
-      for (const c of a.clips ?? []) used.add(c.sha);
-      for (const i of a.images ?? []) used.add(i.sha);
-      if (a.shot) used.add(a.shot.sha);
+      for (const m of [a, ...(a.replies ?? [])]) {
+        for (const c of m.clips ?? []) used.add(c.sha);
+        for (const i of m.images ?? []) used.add(i.sha);
+        if (m.shot) used.add(m.shot.sha);
+      }
     }
     for (const v of s.versions) {
       for (const f of Object.values(v.files)) used.add(f.sha);

@@ -5,7 +5,7 @@
 import type { ToWorker } from './shared';
 import type { Undone } from './undo';
 
-const TEXT: Record<Undone['k'], string> = { remove: '삭제를 되돌렸습니다', done: '완료를 되돌렸습니다' };
+const TEXT: Record<Undone['k'], string> = { remove: '삭제를 되돌렸습니다', done: '완료를 되돌렸습니다', move: '답글로 넣기를 되돌렸습니다' };
 
 export function initUndo(o: { send: <T>(m: ToWorker) => Promise<T>; say: (text: string) => void; site: () => string }): void {
   let clear: ReturnType<typeof setTimeout> | undefined;

@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { ComponentChildren, RefObject } from 'preact';
 import { createPortal } from 'preact/compat';
 import { Camera, Circle, Copy, FileOutput, Film, MonitorPlay, Pin, Square, Trash2, X } from 'lucide-preact';
-import type { Annotation, Clip } from '@core';
+import type { Annotation, Clip, Reply, Shot } from '@core';
 import { displayNo } from '@core';
 import { CLIP_MAX_MS, recStats, editAssignee, moveToGroup, toggleDone, snipAvailable, addFromDraft, addReply, editBody, editReply, editTitle, removeClip, removeComment, toggleRecording, toggleSnipRecording } from '../actions';
 import type { Host } from '../host';
@@ -473,8 +473,19 @@ export function Detail({ a, host, view }: { a: Annotation; host: Host; view?: { 
         <ol class="replies">
           {a.replies.map((r) => (
             <li key={r.id} class="reply">
-              <span class="reply-meta">{r.author ? `${r.author} · ` : ''}{ago(r.at)}</span>
+              <span class="reply-meta">
+                {r.author ? `${r.author} · ` : ''}
+                {ago(r.at)}
+                {r.from?.jira && (
+                  <>
+                    {' · '}
+                    <a class="reply-jira" href={r.from.jira.url} target="_blank" rel="noopener">{r.from.jira.key}</a>
+                  </>
+                )}
+              </span>
+              {r.title && <div class="reply-title">{r.title}</div>}
               <MarkdownEditor value={r.body} editable={r.author === me} allowCheck onChange={(t) => editReply(a, r.id, t)} label="답글" />
+              <ReplyMedia r={r} />
             </li>
           ))}
         </ol>
@@ -501,6 +512,31 @@ export function Detail({ a, host, view }: { a: Annotation; host: Host; view?: { 
         </div>
       </div>
     </div>
+  );
+}
+
+/** 답글의 그림 · 영상 — 다른 Comment 를 답글로 옮겨 넣었을 때. Comment 와 같은 모양(달 때 찍은 화면 + 대상 상자 · 그림 · 클립) */
+function ReplyMedia({ r }: { r: Reply }) {
+  if (!r.shot && !r.images?.length && !r.clips?.length) return null;
+  return (
+    <div class="reply-media">
+      {r.shot && <ReplyShot shot={r.shot} />}
+      <AnnImages images={r.images} />
+      {(r.clips ?? []).map((c) => <ClipView key={c.id} clip={c} canRemove={false} onRemove={() => {}} />)}
+    </div>
+  );
+}
+function ReplyShot({ shot }: { shot: Shot }) {
+  const src = useBlobUrl(shot.sha, 'image/jpeg');
+  const [big, setBig] = useState(false);
+  const b = shot.box;
+  return (
+    <button type="button" class={`reply-shot ${big ? 'is-big' : ''}`} aria-expanded={big} title="달 때의 화면" onClick={(e) => (e.stopPropagation(), setBig(!big))}>
+      <span class="reply-shot-frame" style={{ aspectRatio: `${shot.w} / ${shot.h}` }}>
+        {src ? <img src={src} alt="달 때의 화면" draggable={false} /> : <span class="ann-img-missing" />}
+        {b && <span class="reply-shot-box" style={{ left: `${b.x * 100}%`, top: `${b.y * 100}%`, width: `${b.w * 100}%`, height: `${b.h * 100}%` }} />}
+      </span>
+    </button>
   );
 }
 

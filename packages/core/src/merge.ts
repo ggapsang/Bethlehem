@@ -33,6 +33,13 @@ export function mergeDoc(base: MannaDoc, incoming: MannaDoc, baseBlobs: BlobStor
     if (b) baseBlobs.set(sha, b);
   };
 
+  /** 그림 · 영상 자리가 가리키는 블롭 — Comment 와 답글(옮겨 넣은 Comment) */
+  const takeMedia = (m: Pick<Annotation, 'clips' | 'images' | 'shot'>) => {
+    for (const c of m.clips ?? []) takeBlob(c.sha);
+    for (const i of m.images ?? []) takeBlob(i.sha);
+    if (m.shot) takeBlob(m.shot.sha);
+  };
+
   // Comment 그룹 — 없는 그룹은 더한다 (이름 · 접힘은 원본 것을 둔다)
   for (const g of incoming.meta.groups ?? []) {
     if (!(base.meta.groups ?? []).some((x) => x.id === g.id)) (base.meta.groups ??= []).push({ ...g });
@@ -81,9 +88,7 @@ export function mergeDoc(base: MannaDoc, incoming: MannaDoc, baseBlobs: BlobStor
         const copy: Annotation = JSON.parse(JSON.stringify(ia));
         if (!versions.has(copy.version)) copy.version = latest;
         s.annotations.push(copy);
-        for (const c of copy.clips ?? []) takeBlob(c.sha);
-        for (const i of copy.images ?? []) takeBlob(i.sha);
-        if (copy.shot) takeBlob(copy.shot.sha);
+        for (const m of [copy, ...copy.replies]) takeMedia(m);
         r.added++;
         continue;
       }
@@ -130,7 +135,8 @@ export function mergeDoc(base: MannaDoc, incoming: MannaDoc, baseBlobs: BlobStor
       for (const rp of ia.replies) {
         const mine = a.replies.find((x) => x.id === rp.id);
         if (!mine) {
-          a.replies.push({ ...rp });
+          a.replies.push(JSON.parse(JSON.stringify(rp)));
+          takeMedia(rp);
           r.replies++;
         } else if (mine.body !== rp.body && rp.author === by) {
           mine.body = rp.body;

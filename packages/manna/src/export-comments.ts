@@ -125,6 +125,27 @@ export async function commentsHtml(d: MannaDoc, s: Screen, picked: Annotation[],
       const u = await dataUrl(im.sha, im.type);
       if (u) imgs.push(`<figure class="imgs"><img src="${u}" alt="${esc(im.name ?? '')}"${im.w && im.h ? ` width="${im.w}" height="${im.h}"` : ''}>${im.name ? `<figcaption>${esc(im.name)}</figcaption>` : ''}</figure>`);
     }
+    // 답글 — 옮겨 넣은 Comment 면 제목 · 달 때 화면 · 그림 · (넣기로 했으면) 영상도
+    const replies: string[] = [];
+    for (const r of a.replies) {
+      const media: string[] = [];
+      if (r.shot) {
+        const u = await dataUrl(r.shot.sha, 'image/jpeg');
+        const b = r.shot.box;
+        if (u) media.push(`<figure class="shot"><div class="frame"><img src="${u}" alt="답글의 달 때 화면">${b ? `<div class="box" style="left:${b.x * 100}%;top:${b.y * 100}%;width:${b.w * 100}%;height:${b.h * 100}%"></div>` : ''}</div></figure>`);
+      }
+      for (const im of r.images ?? []) {
+        const u = await dataUrl(im.sha, im.type);
+        if (u) media.push(`<figure class="imgs"><img src="${u}" alt="${esc(im.name ?? '')}"${im.w && im.h ? ` width="${im.w}" height="${im.h}"` : ''}>${im.name ? `<figcaption>${esc(im.name)}</figcaption>` : ''}</figure>`);
+      }
+      if (o.clips) {
+        for (const c of r.clips ?? []) {
+          const u = await dataUrl(c.sha, c.type || 'video/webm');
+          if (u) media.push(`<figure class="clip"><video src="${u}" controls loop muted playsinline></video><figcaption>녹화 ${(c.ms / 1000).toFixed(1)}초</figcaption></figure>`);
+        }
+      }
+      replies.push(`<li><div class="meta">${r.author ? `${esc(r.author)} · ` : ''}${esc(when(r.at))}${r.from?.jira ? ` · ${esc(r.from.jira.key)}` : ''}</div>${r.title ? `<div class="title">${esc(r.title)}</div>` : ''}${mdToHtml(r.body)}${media.join('')}</li>`);
+    }
     const links = linksOf(d, (e) => e.kind === 'comment' && e.screen === s.id && e.ann === a.id).map(({ other }) => {
       const l = endLabel(d, other);
       return `<li><b>${esc(l.tag)}</b> ${esc(l.text)}</li>`;
@@ -142,13 +163,13 @@ export async function commentsHtml(d: MannaDoc, s: Screen, picked: Annotation[],
   ${clips.join('\n')}
   <div class="body">${a.body.trim() ? mdToHtml(a.body) : '<p class="muted">본문 없음</p>'}</div>
   ${imgs.join('\n')}
-  ${a.replies.length ? `<ol class="replies">${a.replies.map((r) => `<li><div class="meta">${r.author ? `${esc(r.author)} · ` : ''}${esc(when(r.at))}</div>${mdToHtml(r.body)}</li>`).join('')}</ol>` : ''}
+  ${replies.length ? `<ol class="replies">${replies.join('')}</ol>` : ''}
   ${links.length ? `<div class="links"><div class="label">연결</div><ul>${links.join('')}</ul></div>` : ''}
   ${anchor ? `<details class="anchor"><summary>대상 요소</summary><dl>${anchor.page ? `<dt>페이지</dt><dd class="mono">${esc(anchor.page)}</dd>` : ''}<dt>선택자</dt><dd class="mono">${esc(anchor.fp.selector)}</dd>${anchor.fp.text ? `<dt>글자</dt><dd>${esc(anchor.fp.text)}</dd>` : ''}${anchor.trail?.length ? `<dt>상태</dt><dd>${esc(anchor.trail.join(' › '))}</dd>` : ''}${anchor.html ? `<dt>HTML</dt><dd><pre><code>${esc(anchor.html)}</code></pre></dd>` : ''}</dl></details>` : ''}
 </article>`);
     data.push({
       tag, no, version: a.version, group: gname ?? null, title: a.title ?? '', author: a.author, assignee: a.assignee ?? '', done: a.done ?? null, createdAt: a.createdAt,
-      body: a.body, replies: a.replies.map((r) => ({ author: r.author, at: r.at, body: r.body })),
+      body: a.body, replies: a.replies.map((r) => ({ author: r.author, at: r.at, body: r.body, ...(r.title ? { title: r.title } : {}), ...(r.shot ? { shot: true } : {}), ...(r.images?.length ? { images: r.images.length } : {}), ...(r.clips?.length ? { clips: r.clips.length } : {}) })),
       anchor: anchor ? { page: anchor.page, selector: anchor.fp.selector, text: anchor.fp.text, html: anchor.html, trail: anchor.trail } : null,
       shotBox: box ?? null, clips: (a.clips ?? []).length, images: (a.images ?? []).length,
       links: linksOf(d, (e) => e.kind === 'comment' && e.screen === s.id && e.ann === a.id).map(({ other }) => endLabel(d, other)),

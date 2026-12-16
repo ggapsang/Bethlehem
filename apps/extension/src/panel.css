@@ -50,7 +50,8 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .note-msg { padding: 6px 12px 0; color: var(--text-2); font-size: 12px; word-break: break-all; white-space: pre-line; }
 .note-msg:empty { display: none; }
 .note-msg.is-err { color: var(--danger); }
-.link { margin: 10px 12px 0; border: 1.5px solid var(--accent); border-radius: var(--r); overflow: hidden; }
+/* overflow: clip — hidden 과 같이 자르되 스크롤 상자가 되지 않아 안쪽의 sticky(답글로 넣기 줄)가 창에 붙는다 */
+.link { margin: 10px 12px 0; border: 1.5px solid var(--accent); border-radius: var(--r); overflow: clip; }
 .link .bar { padding: 8px 10px 0; }
 .link .editor.inline { margin: 8px 10px 0; }
 .link-head { display: flex; align-items: baseline; gap: 8px; padding: 8px 10px; background: var(--accent-soft); border-bottom: 1px solid var(--border); }
@@ -313,3 +314,41 @@ video { display: block; width: 100%; border-radius: var(--r-in); background: #00
 .btn.sq.jvis svg { width: 14px; height: 14px; }
 .btn.sq.jvis.is-on { color: var(--accent); }
 .jvis .jv-gap { stroke: var(--card, var(--bg)); }
+/* 답글로 넣기 — 카드의 ↳ 를 누르면 목록 위에 한 줄(머리 밑에 붙어 스크롤해도 보인다), 넣을 수 있는 카드는 강조 테두리 · 눌러 넣는다. 옮길 카드는 점선 */
+.btn.ico.toreply-ico, .btn.ico.shot-ico { color: var(--text-2); }
+.btn.ico.toreply-ico:hover, .btn.ico.shot-ico:hover { color: var(--accent); }
+.move-bar { position: sticky; top: 41px; z-index: 3; display: flex; align-items: center; gap: 8px; margin: 8px 10px 0; padding: 5px 6px 5px 10px; border: 1.5px solid var(--accent); border-radius: var(--r); background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; font-size: 12px; }
+.move-bar .mv-text { min-width: 0; overflow-wrap: anywhere; }
+.move-bar .btn { flex: none; }
+#list.is-moving .card { cursor: pointer; }
+#list.is-moving .card.is-target { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+#list.is-moving .card.is-target:hover, #list.is-moving .card.is-target:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+#list.is-moving .card.is-src { border-style: dashed; border-color: var(--accent); opacity: .7; cursor: default; }
+#list.is-moving .card .acts, #list.is-moving .card video { pointer-events: none; }
+/* 답글 — 옮겨 넣은 Comment 의 제목 · 원래 이슈 · 그림 · 캡처 · 영상 */
+.reply .r-title { font-weight: 700; font-size: 12.5px; word-break: break-word; }
+.r-from { border: 1px solid var(--border); color: var(--text-2); border-radius: var(--r-round); padding: 0 5px; font-size: 10px; line-height: 14px; font-weight: 600; text-decoration: none; }
+.r-from:hover { color: var(--accent-ink); border-color: var(--accent); }
+.reply { display: flex; flex-direction: column; gap: 4px; }
+.r-media { display: flex; align-items: center; gap: 6px; }
+/* 영상 아래 줄 — 길이 · 크기, 지금 장면 복사, 영상 파일(끌기 · 누르기) */
+.clip-bar { display: flex; align-items: center; gap: 6px; }
+.clip-bar .btn.ico { width: 26px; height: 24px; color: var(--text-2); }
+.clip-bar .btn.ico:hover { color: var(--accent); }
+.clip-file { cursor: grab; }
+.btn.ico.is-ok { background: var(--accent); color: #fff; border-color: transparent; }
+.btn.ico.is-err { background: var(--danger); color: #fff; border-color: transparent; }
+/* 캡처 보기 — 패널 위에 덮는다. 패널 폭에 맞추고 − / + 로 키워 스크롤, 고른 영역은 붉은 상자(내보낸 문서 · Jira 첨부와 같은 굵기 비율) */
+.shotv { position: fixed; inset: 0; z-index: 20; display: flex; flex-direction: column; background: rgb(12 10 9 / .72); outline: none; }
+.shotv-bar { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--card, var(--bg)); border-bottom: 1px solid var(--border); }
+.shotv-t { min-width: 0; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shotv-z { flex: none; min-width: 3.2em; text-align: center; color: var(--text-2); font: 600 11px/18px var(--font); }
+.shotv-bar .btn.ico { width: 28px; height: 26px; color: var(--text-2); }
+.shotv-bar .btn.ico:hover { color: var(--accent); }
+.shotv-bar .btn.ico:disabled { opacity: .4; cursor: default; }
+.shotv-scroll { flex: 1; overflow: auto; padding: 10px; }
+.shotv-frame { position: relative; width: 100%; margin: 0 auto; overflow: hidden; container-type: inline-size; background: #000; border-radius: var(--r-in); box-shadow: 0 6px 24px rgb(0 0 0 / .35); }
+.shotv-img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: zoom-in; }
+.shotv[data-zoom]:not([data-zoom='1']) .shotv-img { cursor: zoom-out; }
+.shotv-box { position: absolute; pointer-events: none; outline: max(2px, calc(var(--lw, .0047) * 100cqw)) solid #dc2626; box-shadow: 0 0 0 9999px rgb(0 0 0 / .18); }
+.shotv-missing { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 600; }

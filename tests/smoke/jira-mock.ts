@@ -11,7 +11,10 @@
  *   noDone?: bool (완료 분류 전환이 없다), transitionStatus?: HTTP (전환 POST 를 거절 — 전환 화면에 필요한 칸), commentStatus?: HTTP (댓글 POST 거절), commentDelay?: ms,
  *   anon404?: bool (로그인 없이 이슈 GET 은 404 · 찾기는 400 — 진짜 Jira 처럼 "없거나 볼 권한이 없습니다"), rejectLabels?: bool (라벨이 든 이슈 만들기는 400),
  *   html200?: bool (SSO 프록시 — /rest 가 200 HTML 로그인 화면), searchDelay?: ms (찾기 결과를 만든 뒤 늦게 보낸다 — 그 사이 바뀐 것은 안 들어간다) }
- * 찾기는 maxResults(기본 50, 100까지)만큼만 돌려준다. 없는 키가 섞이면 400 — 없는 키마다 한 줄 */
+ * 찾기는 maxResults(기본 50, 100까지)만큼만 돌려준다. 없는 키가 섞이면 400 — 없는 키마다 한 줄
+ *
+ * 댓글 — REST v2 댓글(본문은 위키 문법 글)은 Cloud 에서도 받는다(진짜 Jira Cloud 처럼). 댓글마다 어느 판(v)으로 넣었는지 남긴다.
+ * 지우기 — DELETE /issue/{key}/comment/{id} · DELETE /attachment/{id} (첨부마다 id) — 시험이 지운 것을 log 로 본다 */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 
 export interface MockIssue {
@@ -23,8 +26,8 @@ export interface MockIssue {
   labels?: string[];
   parent?: string;
   status: string;
-  attachments: { name: string; size: number; type: string }[];
-  comments: { id: string; author: string; created: string; body: unknown }[];
+  attachments: { id?: string; name: string; size: number; type: string }[];
+  comments: { id: string; author: string; created: string; body: unknown; v?: string }[];
 }
 export interface MockJira {
   url: string;
@@ -54,6 +57,7 @@ export function startMockJira(mode: 'cloud' | 'dc', opts: { port?: number; host?
   const later = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
   let seq = 100;
   let cseq = 1000;
+  let aseq = 5000;
   const v = mode === 'cloud' ? '3' : '2';
   const projects = [
     { id: '10000', key: 'QA', name: 'QA 프로젝트', labels: true },
@@ -146,7 +150,8 @@ export function startMockJira(mode: 'cloud' | 'dc', opts: { port?: number; host?
     const m = /^\/rest\/api\/(2|3)(\/.*)$/.exec(path);
     if (!m) return send(res, 404, { errorMessages: ['없는 주소'] });
     const rest = m[2];
-    if (m[1] !== v && !(m[1] === '2' && rest === '/myself')) return send(res, 404, { errorMessages: [`이 가짜 Jira 는 REST v${v} 만`] });
+    // Cloud 도 v2 댓글(위키 문법 글)은 받는다
+    if (m[1] !== v && !(m[1] === '2' && (rest === '/myself' || /^\/issue\/[^/]+\/comment(\/|$)/.test(rest)))) return send(res, 404, { errorMessages: [`이 가짜 Jira 는 REST v${v} 만`] });
     if (auth === 'none' && flags.anon404 && method === 'GET' && !rest.startsWith('/myself')) {
       // 로그인하지 않은 사람에게 Jira 는 "없다" 고 한다 — 이슈는 404, 찾기는 키마다 400
       if (/^\/issue\/[^/]+/.test(rest)) return send(res, 404, { errorMessages: ['Issue does not exist or you do not have permission to see it.'] });
@@ -204,6 +209,25 @@ export function startMockJira(mode: 'cloud' | 'dc', opts: { port?: number; host?
       issues.set(key, { key, project: p!.key, type: t!.id, summary: f.summary, description: f.description, ...(f.labels ? { labels: f.labels } : {}), ...(f.parent ? { parent: f.parent.key } : {}), status: '해야 할 일', attachments: [], comments: [] });
       return send(res, 201, { id: String(seq), key, self: `${base}/rest/api/${v}/issue/${key}` });
     }
+    x = /^\/issue\/([^/]+)\/comment\/([^/]+)$/.exec(rest);
+    if (x && method === 'DELETE') {
+      const i = issues.get(decodeURIComponent(x[1]));
+      const k = i ? i.comments.findIndex((c) => c.id === decodeURIComponent(x![2])) : -1;
+      if (!i || k < 0) return send(res, 404, { errorMessages: ['Comment not found'] });
+      i.comments.splice(k, 1);
+      return send(res, 204);
+    }
+    x = /^\/attachment\/([^/]+)$/.exec(rest);
+    if (x && method === 'DELETE') {
+      for (const i of issues.values()) {
+        const k = i.attachments.findIndex((a) => a.id === decodeURIComponent(x![1]));
+        if (k >= 0) {
+          i.attachments.splice(k, 1);
+          return send(res, 204);
+        }
+      }
+      return send(res, 404, { errorMessages: ['Attachment not found'] });
+    }
     x = /^\/issue\/([^/]+)(\/[a-z]+)?$/.exec(rest);
     if (x) {
       const i = issues.get(decodeURIComponent(x[1]));
@@ -236,12 +260,12 @@ export function startMockJira(mode: 'cloud' | 'dc', opts: { port?: number; host?
           const at = part.indexOf('\r\n\r\n');
           const size = part.length - at - 4 - 2;
           const type = /Content-Type: ([^\r\n]+)/i.exec(part)?.[1] ?? '';
-          out.push({ name: Buffer.from(fn[1], 'latin1').toString('utf8'), size, type });
+          out.push({ id: String(++aseq), name: Buffer.from(fn[1], 'latin1').toString('utf8'), size, type });
         }
         if (out.some((a) => a.size > flags.maxAttach)) return send(res, 413, { errorMessages: ['The file is too large'] });
         i.attachments.push(...out);
         attachTaken += out.length;
-        return send(res, 200, out.map((a, k) => ({ id: String(k), filename: a.name, size: a.size, mimeType: a.type })));
+        return send(res, 200, out.map((a) => ({ id: a.id, filename: a.name, size: a.size, mimeType: a.type })));
       }
       if (sub === '/transitions' && method === 'GET') return send(res, 200, { transitions: TRANSITIONS.filter((t) => t.to.name !== i.status && !(flags.noDone && t.to.statusCategory.key === 'done')) });
       if (sub === '/transitions' && method === 'POST') {
@@ -256,9 +280,10 @@ export function startMockJira(mode: 'cloud' | 'dc', opts: { port?: number; host?
         const b = JSON.parse((await read(req)).toString('utf8'));
         if (flags.commentDelay) await later(flags.commentDelay);
         if (flags.commentStatus) return send(res, flags.commentStatus, { errorMessages: ['Comment body is invalid.'] });
-        if (mode === 'cloud' && typeof b.body !== 'object') return send(res, 400, { errorMessages: ['Comment body must be ADF'] });
-        if (mode === 'dc' && typeof b.body !== 'string') return send(res, 400, { errorMessages: ['Comment body must be a string'] });
-        const c = { id: String(++cseq), author: '홍길동', created: new Date().toISOString(), body: b.body };
+        // v3 는 ADF, v2 는 글(위키 문법) — Cloud · 데이터 센터 모두
+        if (m[1] === '3' && typeof b.body !== 'object') return send(res, 400, { errorMessages: ['Comment body must be ADF'] });
+        if (m[1] === '2' && typeof b.body !== 'string') return send(res, 400, { errorMessages: ['Comment body must be a string'] });
+        const c = { id: String(++cseq), author: '홍길동', created: new Date().toISOString(), body: b.body, v: m[1] };
         i.comments.push(c);
         return send(res, 201, { id: c.id, body: c.body, created: c.created });
       }
