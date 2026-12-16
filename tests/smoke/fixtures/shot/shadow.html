@@ -1,0 +1,21 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>shot · shadow</title>
+<style>html, body { margin: 0; background: #ffffff; }</style></head>
+<body>
+<div id="open-host" style="position:absolute;left:40px;top:40px"></div>
+<div id="closed-host" style="position:absolute;left:300px;top:40px"></div>
+<x-card style="position:absolute;left:40px;top:220px"><span style="display:block;width:200px;height:120px;background:#00c000"></span></x-card>
+<div id="pick" style="position:fixed;left:1400px;top:880px;width:120px;height:40px;background:#c8c8c8;font:14px sans-serif">pick</div>
+<script>
+const o = document.getElementById('open-host').attachShadow({ mode: 'open' });
+o.innerHTML = '<style>.x{width:200px;height:120px;background:#ff8000}</style><div class="x"></div>';
+const c = document.getElementById('closed-host').attachShadow({ mode: 'closed' });
+c.innerHTML = '<style>.x{width:200px;height:120px;background:#800080}</style><div class="x"></div>';
+customElements.define('x-card', class extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: 'open' }).innerHTML = '<style>:host{display:block;border:10px solid #0000ff}</style><slot></slot>';
+  }
+});
+</script>
+</body></html>

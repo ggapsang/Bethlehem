@@ -145,6 +145,10 @@ export type ToWorker =
   | { t: 'remove'; id: string }
   | { t: 'update'; id: string; title?: string; body?: string; images?: ImageRef[] }
   | { t: 'storeImage'; data: string; name?: string; w: number; h: number }
+  /** 찍기(captureVisibleTab)가 막혀 content script 가 페이지를 그린 화면(JPEG data URL) — 저장하고 { sha, w, h } (shot.ts) */
+  | { t: 'storeShot'; data: string }
+  /** 페이지를 그릴 때 페이지 출처로 받지 못한 그림 — service worker 가 받아 { data } / { error } */
+  | { t: 'fetchImage'; url: string }
   | { t: 'move'; id: string; group: string | null }
   /** replay — 되돌리기가 부른 것: 되돌리기 목록에 다시 쌓지 않는다 */
   | { t: 'done'; id: string; on: boolean; replay?: boolean }

@@ -1,0 +1,25 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>shot · images</title>
+<style>html, body { margin: 0; background: #ffffff; } img, .bg { position: absolute; width: 200px; height: 120px; display: block; }</style></head>
+<body>
+<img id="same" style="left:40px;top:40px" src="/img/ff0000.png">
+<img id="cors" style="left:300px;top:40px">
+<img id="nocors" style="left:40px;top:220px">
+<div id="bg" class="bg" style="left:300px;top:220px"></div>
+<svg style="position:absolute;left:560px;top:40px" width="200" height="120"><defs><linearGradient id="g"><stop offset="0" stop-color="#00ffff"/><stop offset="1" stop-color="#00ffff"/></linearGradient></defs><rect width="200" height="120" fill="url(#g)"/></svg>
+<div id="pick" style="position:fixed;left:1400px;top:880px;width:120px;height:40px;background:#c8c8c8;font:14px sans-serif">pick</div>
+<script>
+// 다른 출처 — 같은 서버를 localhost 로 (127.0.0.1 과 다른 출처)
+const other = 'http://localhost:' + location.port;
+document.getElementById('cors').src = other + '/img/00c000.png?cors=1';
+document.getElementById('nocors').src = other + '/img/ff8000.png';
+document.getElementById('bg').style.backgroundImage = 'url(' + other + '/img/0000ff.png?cors=1)';
+// ?hang=1 — 답하지 않는 그림 하나 더
+if (location.search.includes('hang=1')) {
+  const h = document.createElement('img');
+  h.src = '/img/hang.png';
+  h.style.cssText = 'left:900px;top:40px';
+  document.body.append(h);
+}
+</script>
+</body></html>

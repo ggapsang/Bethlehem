@@ -3,7 +3,7 @@
  * 사이트 켜기/끄기 · 화면 찍기(captureVisibleTab) · 저장(IndexedDB) · 단축키 · 배지 · 녹화(tabCapture → offscreen, 막히면 패널의 화면 공유) */
 import type { Clip } from '@core';
 import { MAX_W } from '@manna/stage/record';
-import { handleStoreImage, sameImages } from './attach';
+import { handleStoreImage, MAX_IMAGE_BYTES, sameImages } from './attach';
 import { addReply, asError, baseForSite, checkMap, hooks as jiraHooks, meta, openGroupIssue, openIssue, projects, pushDone, pushEdit, sendComment, sendGroup, sentComments, sync as jiraSync } from './jira';
 import { initSiteMenu } from './menu';
 import { clearChunks, countChunks, dropLeft, leftovers, SLICE_MS, stashChunks, type LeftMeta } from './recdb';
@@ -405,8 +405,14 @@ async function save(d: Draft): Promise<ExtComment> {
 
 /** 보이는 영역을 JPEG 로 찍어 저장한다 — Comment 의 "달 때 찍은 화면" */
 async function capture(windowId: number): Promise<{ sha: string; w: number; h: number }> {
-  const url = await chrome.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 85 });
+  return keepShot(await chrome.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 85 }));
+}
+
+/** 찍은 화면(JPEG data URL)을 저장한다 — captureVisibleTab 것이든, 그것이 막혀 content script 가 페이지를 그린 것(shot.ts)이든 */
+async function keepShot(url: string): Promise<{ sha: string; w: number; h: number }> {
+  if (!url.startsWith('data:image/jpeg')) throw new Error(`JPEG 가 아니다 (${url.slice(0, 30)})`);
   const blob = await (await fetch(url)).blob();
+  if (blob.size > MAX_IMAGE_BYTES) throw new Error(`찍은 화면이 너무 크다 (${blob.size} bytes)`);
   const bytes = await blob.arrayBuffer();
   const sha = await sha256(bytes);
   const bmp = await createImageBitmap(blob);
@@ -416,13 +422,28 @@ async function capture(windowId: number): Promise<{ sha: string; w: number; h: n
   return { sha, ...size };
 }
 
-async function dataUrl(sha: string): Promise<string | null> {
-  const b = await getBlob(sha);
-  if (!b) return null;
-  const bytes = new Uint8Array(await b.data.arrayBuffer());
+/** content script 가 페이지 출처로 받지 못한(CORS) 그림을 대신 받는다 — 페이지를 그릴 때(shot.ts). 그 출처 권한이 있어야 된다 */
+async function fetchImage(url: string): Promise<{ data: string } | { error: string }> {
+  if (!/^https?:/.test(url)) return { error: `http(s) 주소가 아니다 (${url.slice(0, 40)})` };
+  const r = await fetch(url, { cache: 'force-cache', credentials: 'include', signal: AbortSignal.timeout(5000) });
+  if (!r.ok) return { error: `HTTP ${r.status}` };
+  const b = await r.blob();
+  if (!/^image\//.test(b.type)) return { error: `그림이 아니다 (${b.type || '형식 없음'})` };
+  if (b.size > MAX_IMAGE_BYTES) return { error: `그림이 너무 크다 (${b.size} bytes)` };
+  return { data: await blobDataUrl(b) };
+}
+
+async function blobDataUrl(b: Blob): Promise<string> {
+  const bytes = new Uint8Array(await b.arrayBuffer());
   let s = '';
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return `data:${b.type};base64,${btoa(s)}`;
+}
+
+async function dataUrl(sha: string): Promise<string | null> {
+  const b = await getBlob(sha);
+  if (!b) return null;
+  return blobDataUrl(new Blob([b.data], { type: b.type }));
 }
 
 /* ── 녹화 — tabCapture 스트림을 offscreen 문서가 받아 webm 으로 ───────── */
@@ -679,6 +700,10 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
     }
     case 'storeImage':
       return handleStoreImage(m);
+    case 'storeShot':
+      return keepShot(m.data);
+    case 'fetchImage':
+      return fetchImage(m.url);
     case 'list': {
       // 그 링크의 Comment(마커는 앵커가 있는 그 페이지에만) — 번호(no)는 패널과 같은 사이트 차례
       const site = await commentsOfSite(originOf(m.page));

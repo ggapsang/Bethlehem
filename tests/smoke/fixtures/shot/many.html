@@ -1,0 +1,13 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>shot · many</title>
+<style>html, body { margin: 0; background: #ffffff; } #grid { display: flex; flex-wrap: wrap; width: 1600px; } #grid div { width: 20px; height: 20px; box-sizing: border-box; border: 1px solid #ddd; font: 9px sans-serif; } #grid div:nth-child(2n) { background: #f0f0ff; }</style></head>
+<body>
+<div id="grid"></div>
+<div id="pick" style="position:fixed;left:1400px;top:880px;width:120px;height:40px;background:#c8c8c8;font:14px sans-serif">pick</div>
+<script>
+// 요소 6000개 — 무거운 페이지에서 얼마나 걸리는지
+const g = document.getElementById('grid');
+for (let i = 0; i < 6000; i++) { const d = document.createElement('div'); d.textContent = i % 10; g.append(d); }
+document.querySelector('#grid div').style.background = '#ff0000';
+</script>
+</body></html>

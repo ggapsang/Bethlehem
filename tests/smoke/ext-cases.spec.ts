@@ -148,18 +148,19 @@ export const extCasesSpecs: Spec[] = [
       };
       const btn = async (text: string) => (await st()).buttons.find((b) => b.text === text);
 
-      // 1 찍기 거절 — 크롬 문구가 경고에 그대로, Comment 는 찍은 화면 없이 저장
+      // 1 찍기 거절 — 크롬 문구가 경고에 그대로, Comment 는 페이지를 직접 그린 화면으로 저장 (shot.ts — 자세한 것은 ext-shot)
       await e.sw.evaluate((m) => {
         (globalThis as unknown as { __cap: unknown }).__cap = chrome.tabs.captureVisibleTab;
         (chrome.tabs as unknown as { captureVisibleTab: unknown }).captureVisibleTab = () => Promise.reject(new Error(m));
       }, REFUSED);
       let at = mark();
       check('찍기 거절 — 작성 창은 뜬다', await openCompose());
-      check('찍기 거절 — 경고에 크롬 문구(까닭)', since(at, 'page', /화면을 찍지 못했다/).some((l) => l.text.includes(REFUSED)), shownLogs(at));
       await page.keyboard.type('찍기 거절');
       await page.keyboard.press('Control+Enter');
-      const refused = await until(async () => (await list()).find((c) => c.title === '찍기 거절'), 5000);
+      const refused = await until(async () => (await list()).find((c) => c.title === '찍기 거절'), 15000);
       check('찍기 거절 — Comment 는 저장된다', !!refused);
+      check('찍기 거절 — 경고에 크롬 문구(까닭) · 페이지를 그려 붙였다', since(at, 'page', /화면을 찍지 못해\(captureVisibleTab\) 페이지를 직접 그려 붙인다/).some((l) => l.text.includes(REFUSED)), shownLogs(at));
+      check('찍기 거절 — 그린 화면이 붙는다', !!(refused as Saved & { shot?: { sha?: string } } | undefined)?.shot?.sha, JSON.stringify((refused as { shot?: unknown } | undefined)?.shot));
       await e.sw.evaluate(() => {
         (chrome.tabs as unknown as { captureVisibleTab: unknown }).captureVisibleTab = (globalThis as unknown as { __cap: unknown }).__cap;
       });

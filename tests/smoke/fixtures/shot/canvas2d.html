@@ -1,0 +1,12 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>shot · canvas2d</title>
+<style>html, body { margin: 0; background: #ffffff; } canvas { position: absolute; left: 40px; top: 40px; width: 400px; height: 300px; }</style></head>
+<body>
+<canvas id="cv" width="400" height="300"></canvas>
+<div id="pick" style="position:fixed;left:1400px;top:880px;width:120px;height:40px;background:#c8c8c8;font:14px sans-serif">pick</div>
+<script>
+const g = document.getElementById('cv').getContext('2d');
+g.fillStyle = '#00c0c0'; g.fillRect(0, 0, 200, 150);
+g.fillStyle = '#ff00ff'; g.fillRect(200, 150, 200, 150);
+</script>
+</body></html>

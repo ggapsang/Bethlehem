@@ -1,0 +1,27 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>shot · blocks</title>
+<style>
+@font-face { font-family: TestFont; src: url(/font.woff2) format('woff2'); }
+html, body { margin: 0; background: #ffffff; }
+.b { position: absolute; width: 200px; height: 120px; }
+#a { left: 40px; top: 40px; background: #ff0000; }
+#b { left: 300px; top: 40px; background: #00c000; }
+#c { left: 40px; top: 220px; background: #0000ff; }
+#d { left: 300px; top: 220px; background: linear-gradient(#ffff00, #ffff00); }
+#t { position: absolute; left: 40px; top: 400px; font: 700 40px TestFont, serif; color: #000; white-space: nowrap; }
+#chk { position: absolute; left: 600px; top: 40px; width: 40px; height: 40px; margin: 0; accent-color: #ff0000; }
+#ta { position: absolute; left: 600px; top: 120px; width: 300px; height: 100px; font: 700 30px sans-serif; color: #000; border: 0; outline: 0; resize: none; background: #fff; padding: 0; }
+#gone { display: none; position: absolute; left: 0; top: 0; width: 2000px; height: 2000px; background: #000; }
+</style></head>
+<body>
+<div class="b" id="a"></div><div class="b" id="b"></div><div class="b" id="c"></div><div class="b" id="d"></div>
+<div id="t">테라리움 Terrarium 1234567890</div>
+<input type="checkbox" id="chk">
+<textarea id="ta"></textarea>
+<div id="gone"></div>
+<div id="pick" style="position:fixed;left:1400px;top:880px;width:120px;height:40px;background:#c8c8c8;font:14px sans-serif">pick</div>
+<script>
+document.getElementById('chk').checked = true; // 속성이 아닌 지금 값
+document.getElementById('ta').value = '██████';
+</script>
+</body></html>

@@ -1,0 +1,29 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>shot · scroll</title>
+<style>
+html, body { margin: 0; background: #ffffff; }
+.band { height: 500px; width: 700px; }
+#fixed { position: fixed; top: 0; left: 0; width: 700px; height: 60px; background: #ff00ff; z-index: 5; }
+#wrap { position: absolute; left: 800px; top: 0; width: 200px; height: 4000px; }
+#sticky { position: sticky; top: 60px; height: 40px; background: #ffff00; }
+#inner { position: fixed; left: 1100px; top: 300px; width: 300px; height: 200px; overflow: auto; }
+#inner div { height: 100px; }
+</style></head>
+<body>
+<div id="fixed"></div>
+<div class="band" style="background:#ff0000"></div>
+<div class="band" style="background:#00c000"></div>
+<div class="band" style="background:#0000ff"></div>
+<div class="band" style="background:#00ffff"></div>
+<div class="band" style="background:#ff8000"></div>
+<div class="band" style="background:#808080"></div>
+<div class="band" style="background:#800080"></div>
+<div class="band" style="background:#008080"></div>
+<div id="wrap"><div style="height:200px"></div><div id="sticky"></div></div>
+<div id="inner"><div style="background:#ff0000"></div><div style="background:#00c000"></div><div style="background:#0000ff"></div><div style="background:#ffff00"></div><div style="background:#ff00ff"></div></div>
+<div id="pick" style="position:fixed;left:1400px;top:880px;width:120px;height:40px;background:#c8c8c8;font:14px sans-serif">pick</div>
+<script>
+scrollTo(0, 1250);
+document.getElementById('inner').scrollTop = 250;
+</script>
+</body></html>

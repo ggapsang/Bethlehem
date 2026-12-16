@@ -76,21 +76,21 @@ export const extRefsSpecs: Spec[] = [
         await page.keyboard.press('Tab');
         await page.keyboard.type(`${title} 본문`);
         await page.keyboard.press('Control+Enter');
-        return until(async () => (await sw<Saved[]>(e, 'list', root)).find((c) => c.title === title), 5000);
+        return until(async () => (await sw<Saved[]>(e, 'list', root)).find((c) => c.title === title), 15000);
       };
 
       // 1 찍기 성공 — 찍은 화면이 붙는다 (대조)
       const ok = await compose('찍기 성공');
       check('찍기 성공 — 찍은 화면(sha · 크기 · 상자)', !!ok?.shot?.sha && (ok.shot.w ?? 0) > 100 && !!ok.shot.box && !ok.shot.error, JSON.stringify(ok?.shot));
 
-      // 2 찍기 거절 — 크롬 문구 그대로 거절하게 하고 단다 → 찍은 화면 없이, 글은 그대로
+      // 2 찍기 거절 — 크롬 문구 그대로 거절하게 하고 단다 → 페이지를 직접 그린 화면(shot.ts)이 붙고, 오류 글은 들어가지 않는다
       await e.sw.evaluate((m) => {
         (globalThis as unknown as { __cap: unknown }).__cap = chrome.tabs.captureVisibleTab;
         (chrome.tabs as unknown as { captureVisibleTab: unknown }).captureVisibleTab = () => Promise.reject(new Error(m));
       }, REFUSED);
       const no = await compose('찍기 거절');
       check('찍기 거절 — Comment 는 저장된다', !!no && no.body === '찍기 거절 본문', JSON.stringify(no));
-      check('찍기 거절 — 찍은 화면 자리가 비어 있다(오류 글이 들어가지 않는다)', !!no && no.shot === undefined, JSON.stringify(no?.shot));
+      check('찍기 거절 — 그린 화면(sha · 크기 · 상자)이 붙고 오류 글은 들어가지 않는다', !!no?.shot?.sha && (no.shot.w ?? 0) > 100 && !!no.shot.box && no.shot.error === undefined && no.shot.sha !== ok?.shot?.sha, JSON.stringify(no?.shot));
       await e.sw.evaluate(() => {
         (chrome.tabs as unknown as { captureVisibleTab: unknown }).captureVisibleTab = (globalThis as unknown as { __cap: unknown }).__cap;
       });

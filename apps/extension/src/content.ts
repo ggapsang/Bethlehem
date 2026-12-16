@@ -3,13 +3,14 @@
  *
  * 테라리움을 켠 사이트에만 들어간다. 하는 일:
  *   - 고르기: Alt+클릭 = 요소, Alt+드래그 = 영역. 피커를 켜면(Alt+Shift+C) Alt 없이. 고르는 동안 사이트는 클릭을 받지 않는다
- *   - 고르면 보이는 영역을 찍고(service worker 의 captureVisibleTab), 대상 옆 작성 창 → 저장
+ *   - 고르면 보이는 영역을 찍고(service worker 의 captureVisibleTab — 크롬이 막으면 페이지를 직접 그린다, shot.ts), 대상 옆 작성 창 → 저장
  *   - 마커: 지문(core/fingerprint)으로 요소를 다시 찾아 붙인다 — 새로고침 · 다시 방문해도
  *   - 녹화 중: 마커 · 창을 숨기고 커서 · 클릭 · 키를 그린다(탭 녹화에 함께 찍힌다)
  * 그리는 것은 모두 닫힌 shadow root 안 — 사이트 CSS 와 섞이지 않는다.
  */
 import { fingerprint, resolve, stillMatches, styleProps, trailOf, type Region } from '@core';
 import { imageField, imagesView } from './attach';
+import { drawViewport, type Drawing } from './shot';
 import { CHECK_OFF, CHECK_ON, showDoneOf, isRef } from './shared';
 import css from './content.css?inline';
 import { pageKey, type Draft, type ExtComment, type ToContent, type ToWorker } from './shared';
@@ -240,17 +241,31 @@ async function compose(target: Element, region?: Region): Promise<void> {
   const r = targetRect(target, region);
   // 찍는 동안 오버레이는 숨긴다 — 그림에 고르기 박스 · 마커가 들어가지 않게
   host.style.visibility = 'hidden';
-  let got: { sha: string; w: number; h: number } | Failed | null;
+  let got: { sha: string; w: number; h: number } | Failed | null = null;
+  let drawing: Drawing | null = null;
   try {
     await nextPaint();
     got = await ask<{ sha: string; w: number; h: number }>({ t: 'capture' });
   } finally {
     host.style.visibility = '';
+  }
+  // 크롬이 찍기를 거절하면 { error } 가 온다(activeTab · <all_urls> 가 없는 탭) — 그때는 페이지를 직접 그린다(shot.ts).
+  // 그 순간의 화면이 잡히면(복제가 끝나면) 작성 창을 띄우고, 그림은 쓰는 동안 마저 그린다 — 저장할 때 기다려 붙인다
+  const shot = isRef(got) && 'w' in got ? got : null;
+  const why = shot ? '' : failed(got) ? got.error : JSON.stringify(got);
+  try {
+    if (!shot) {
+      drawing = drawViewport(host, (u) => ask<{ data: string }>({ t: 'fetchImage', url: u }));
+      await drawing.taken;
+    }
+  } finally {
     shooting = false;
   }
-  // 크롬이 찍기를 거절하면 { error } 가 온다 — 그림이 아니므로 찍은 화면 없이 단다
-  const shot = isRef(got) && 'w' in got ? got : null;
-  if (!shot) console.warn('테라리움: 화면을 찍지 못했다 — 찍은 화면 없이 단다', failed(got) ? got.error : got);
+  const drawn = drawing?.done.then((d) => {
+    if (d) console.warn(`테라리움: 화면을 찍지 못해(captureVisibleTab) 페이지를 직접 그려 붙인다 — ${d.w}×${d.h} · ${d.ms}ms · 까닭:`, why, d.stats);
+    else console.warn('테라리움: 화면을 찍지 못했고(captureVisibleTab) 페이지를 그리지도 못했다 — 찍은 화면 없이 단다. 찍기 까닭:', why);
+    return d;
+  });
   // 찍는 동안 창이 닫혔다(Esc · 녹화 시작 · 주소 바뀜) — 띄우지 않는다
   if (!composing) return void console.warn('테라리움: 화면을 찍는 동안 작성이 취소되어 작성 창을 띄우지 않는다');
   showBox(selBox, r);
@@ -280,36 +295,54 @@ async function compose(target: Element, region?: Region): Promise<void> {
   submit = async () => {
     if (saving) return;
     if (!title.value.trim() && !text.value.trim() && !imgs.refs.length) return text.focus();
+    saving = true;
+    ok.disabled = true;
+    try {
+      await save();
+    } finally {
+      saving = false;
+      ok.disabled = false;
+    }
+  };
+  /** 페이지를 그린 화면 — 다 그릴 때까지 기다려 저장한다(한 번만). 못 그렸거나 저장하지 못하면 없이 */
+  let kept: Promise<{ sha: string; w: number; h: number } | null> | null = null;
+  const keepDrawn = () =>
+    (kept ??= (async () => {
+      const d = await drawn;
+      if (!d) return null;
+      const r = await ask<{ sha: string; w: number; h: number }>({ t: 'storeShot', data: d.data });
+      if (isRef(r) && 'w' in r) return { sha: r.sha, w: r.w, h: r.h };
+      console.warn('테라리움: 페이지를 그린 화면을 저장하지 못했다 — 찍은 화면 없이 단다', { reply: r, w: d.w, h: d.h, kb: Math.round(d.data.length / 1024) });
+      kept = null; // 저장이 막혔다 — 다음 추가 때 다시 저장해 본다
+      return null;
+    })());
+  const save = async () => {
+    const pic = shot ?? (drawn ? await keepDrawn() : null);
+    // 그리는 동안 창이 닫혔다 — 저장하지 않는다
+    if (pop !== p) return void console.warn('테라리움: 화면을 그리는 동안 작성 창이 닫혀 저장하지 않는다');
     const draft: Draft = {
       url,
       page: pageKey(url),
       pageTitle: document.title.trim().slice(0, 120) || undefined,
       anchor: { fp: fingerprint(target), ...(region ? { region } : {}), trail: trailOf(document), props: styleProps(target), page: url, html: snippetOf(target) },
-      ...(shot ? { shot: { ...shot, box } } : {}),
+      ...(pic ? { shot: { ...pic, box } } : {}),
       ...(title.value.trim() ? { title: title.value.trim() } : {}),
       ...(imgs.refs.length ? { images: imgs.refs } : {}),
       body: text.value.trim(),
     };
-    saving = true;
-    ok.disabled = true;
-    try {
-      const c = await ask<ExtComment>({ t: 'save', draft });
-      if (!c || failed(c) || !c.id) {
-        // 쓴 글은 그대로 — 작성 창을 닫지 않는다. 다시 추가를 누르면 다시 저장한다
-        console.warn('테라리움: Comment 를 저장하지 못했다 — 작성 창과 쓴 글은 그대로 둔다', { reply: c, draft });
-        // 저장하는 동안 단추를 막아 포커스가 창 밖으로 나갔으면 — 바로 이어 쓰고 Ctrl+Enter 로 다시 저장하게 본문으로
-        if (pop === p && !p.contains(root.activeElement)) text.focus();
-        return;
-      }
-      // 저장하는 동안 사용자가 창을 닫았거나 다른 것을 골랐으면 그 창은 건드리지 않는다
-      if (pop !== p) return void (await load());
-      closePop();
-      await load();
-      if (!pop) select(c.id);
-    } finally {
-      saving = false;
-      ok.disabled = false;
+    const c = await ask<ExtComment>({ t: 'save', draft });
+    if (!c || failed(c) || !c.id) {
+      // 쓴 글은 그대로 — 작성 창을 닫지 않는다. 다시 추가를 누르면 다시 저장한다
+      console.warn('테라리움: Comment 를 저장하지 못했다 — 작성 창과 쓴 글은 그대로 둔다', { reply: c, draft });
+      // 저장하는 동안 단추를 막아 포커스가 창 밖으로 나갔으면 — 바로 이어 쓰고 Ctrl+Enter 로 다시 저장하게 본문으로
+      if (pop === p && !p.contains(root.activeElement)) text.focus();
+      return;
     }
+    // 저장하는 동안 사용자가 창을 닫았거나 다른 것을 골랐으면 그 창은 건드리지 않는다
+    if (pop !== p) return void (await load());
+    closePop();
+    await load();
+    if (!pop) select(c.id);
   };
   ok.onclick = () => submit?.();
 }
