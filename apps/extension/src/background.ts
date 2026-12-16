@@ -546,8 +546,11 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
     }
     case 'recFinish':
       return finishDisplay(m.ms);
-    case 'recState':
-      return recState();
+    case 'recState': {
+      // 페이지(content script)가 물으면 그 탭이 녹화 중인 탭인지도 — content script 는 제 탭 id 를 모른다
+      const r = await recState();
+      return sender.tab ? { ...r, here: r.on && r.tabId === sender.tab.id } : r;
+    }
   }
 }
 

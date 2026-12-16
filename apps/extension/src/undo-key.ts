@@ -18,15 +18,18 @@ export function initUndo(o: { send: <T>(m: ToWorker) => Promise<T>; say: (text: 
     e.preventDefault();
     const site = o.site();
     if (!site || e.repeat) return;
+    // service worker 가 처리 중 예외를 만나면 { error } 로 답한다(거절이 아니다) — 되돌리지 못한 것. 되돌릴 것은 쌓인 채 남는다(undo.ts)
     void o
-      .send<Undone | null>({ t: 'undo', site })
+      .send<Undone | { error: string } | null>({ t: 'undo', site })
       .then((r) => {
-        if (!r) return;
+        if (!r) return; // 되돌릴 것이 없다
+        if ('error' in r) return void console.warn('테라리움: 되돌리지 못했다 — 되돌릴 것은 그대로 남아 있다', { site, error: r.error });
         const text = TEXT[r.k];
+        if (!text) return void console.warn('테라리움: 되돌리기 응답을 알 수 없다', { site, reply: r });
         o.say(text);
         clearTimeout(clear);
         clear = setTimeout(() => document.getElementById('msg')?.textContent === text && o.say(''), 3000);
       })
-      .catch(() => {});
+      .catch((x: Error) => console.warn('테라리움: 되돌리기를 보내지 못했다', { site, error: x?.message ?? x }));
   });
 }

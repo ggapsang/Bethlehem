@@ -30,6 +30,15 @@ type OnAdd = (refs: ImageRef[]) => void;
 
 const inExtension = () => typeof location !== 'undefined' && location.protocol === 'chrome-extension:';
 const isImage = (f: File) => /^image\//.test(f.type) && f.size > 0 && f.size <= MAX_IMAGE_BYTES;
+/** 붙일 수 있는 그림만 — 그림이 아니거나 비었거나 20MB 를 넘는 것은 파일마다 까닭을 남기고 건너뛴다 */
+function usable(files: readonly File[]): File[] {
+  return files.filter((f) => {
+    if (isImage(f)) return true;
+    const why = !/^image\//.test(f.type) ? '그림 파일이 아니다' : !f.size ? '빈 파일이다' : `${MAX_IMAGE_BYTES / 1024 / 1024}MB 를 넘는다`;
+    console.warn(`테라리움: 그림을 붙이지 않고 건너뛴다 — ${why}`, { name: f.name, type: f.type, size: f.size });
+    return false;
+  });
+}
 
 /* ── 순수 ─────────────────────────────────────────────────────────── */
 
@@ -68,13 +77,22 @@ export async function srcOf(sha: string): Promise<string | null> {
   const hit = previews.get(sha);
   if (hit) return hit;
   let u: string | null = null;
-  if (inExtension()) {
-    const b = await getBlob(sha);
-    if (b) u = URL.createObjectURL(b.data);
-  } else {
-    u = await chrome.runtime.sendMessage({ t: 'blob', sha }).catch(() => null);
+  try {
+    if (inExtension()) {
+      const b = await getBlob(sha);
+      if (b) u = URL.createObjectURL(b.data);
+    } else {
+      // service worker 가 처리 중 예외를 만나면 { error } 로 답한다 — 주소(글자)만 받는다. 실패한 것은 담아 두지 않아 다음에 다시 묻는다
+      const r: unknown = await chrome.runtime.sendMessage({ t: 'blob', sha }).catch((e: Error) => ({ error: e?.message ?? String(e) }));
+      if (typeof r === 'string') u = r;
+      else if (r) console.warn('테라리움: 그림을 불러오지 못했다', { sha, reply: r });
+    }
+  } catch (e) {
+    console.warn('테라리움: 그림을 불러오지 못했다', { sha, error: (e as Error)?.message ?? e });
+    return null;
   }
   if (u) previews.set(sha, u);
+  else console.warn('테라리움: 저장된 그림이 없다', { sha });
   return u;
 }
 
@@ -94,7 +112,8 @@ async function sizeOf(blob: Blob): Promise<{ w: number; h: number }> {
     img.src = u;
     await img.decode();
     return { w: img.naturalWidth, h: img.naturalHeight };
-  } catch {
+  } catch (e) {
+    console.warn('테라리움: 그림 크기를 읽지 못했다 — 크기 없이 붙인다', { type: blob.type, size: blob.size, error: (e as Error)?.message ?? e });
     return { w: 0, h: 0 };
   } finally {
     URL.revokeObjectURL(u);
@@ -127,7 +146,7 @@ export async function handleStoreImage(m: StoreImageMsg): Promise<ImageRef> {
 /** 그림 파일들을 저장하고 참조를 돌려준다 — 그림이 아니거나 너무 큰 것은 건너뛴다 */
 export async function storeImages(files: readonly File[] | FileList): Promise<ImageRef[]> {
   const out: ImageRef[] = [];
-  for (const f of Array.from(files).filter(isImage)) {
+  for (const f of usable(Array.from(files))) {
     try {
       const { w, h } = await sizeOf(f);
       const name = cleanName(f.name);
@@ -139,13 +158,16 @@ export async function storeImages(files: readonly File[] | FileList): Promise<Im
         const data = await readDataUrl(f);
         const msg: StoreImageMsg = { t: 'storeImage', data, w, h, ...(name ? { name } : {}) };
         const r = (await chrome.runtime.sendMessage(msg)) as ImageRef | { error: string } | null;
-        if (!r || 'error' in r) continue;
+        if (!r || 'error' in r || !r.sha) {
+          console.warn('테라리움: 그림을 저장하지 못했다 — 이 파일만 건너뛴다', { name: f.name, type: f.type, size: f.size, reply: r });
+          continue;
+        }
         ref = r;
         if (!previews.has(ref.sha)) previews.set(ref.sha, data);
       }
       out.push(ref);
-    } catch {
-      /* 이 파일만 건너뛴다 */
+    } catch (e) {
+      console.warn('테라리움: 그림을 저장하지 못했다 — 이 파일만 건너뛴다', { name: f.name, type: f.type, size: f.size, error: (e as Error)?.message ?? e });
     }
   }
   return out;
@@ -223,13 +245,13 @@ export function attachControl(opts: { onAdd: OnAdd; root?: Root; className?: str
 function filesOf(dt: DataTransfer | null): File[] {
   if (!dt) return [];
   const files = Array.from(dt.files ?? []);
-  if (files.length) return files.filter(isImage);
+  if (files.length) return usable(files);
   const out: File[] = [];
   for (const it of Array.from(dt.items ?? [])) {
     const f = it.kind === 'file' ? it.getAsFile() : null;
-    if (f && isImage(f)) out.push(f);
+    if (f) out.push(f);
   }
-  return out;
+  return usable(out);
 }
 const hasFiles = (dt: DataTransfer | null) => !!dt && Array.from(dt.types ?? []).includes('Files');
 
