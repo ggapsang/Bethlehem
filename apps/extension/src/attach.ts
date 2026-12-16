@@ -70,7 +70,8 @@ export async function srcOf(sha: string): Promise<string | null> {
   let u: string | null = null;
   if (inExtension()) {
     const b = await getBlob(sha);
-    if (b) u = URL.createObjectURL(b.data);
+    if (b?.data instanceof Blob) u = URL.createObjectURL(b.data);
+    else if (b) console.warn('테라리움: 그림 — 저장된 값이 Blob 이 아님', sha, typeof b.data);
   } else {
     u = await chrome.runtime.sendMessage({ t: 'blob', sha }).catch(() => null);
   }

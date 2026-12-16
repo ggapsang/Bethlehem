@@ -4,14 +4,17 @@
  * 받는 사람은 확장 없이 크롬으로 열어 캡처 모음으로 본다. 런타임은 프로그램과 같은 것(빌드 때 out/manna 에서 복사) */
 import {
   encFor,
-  encodeBlob,
+  gzip,
   newDoc,
   referencedShas,
-  serializeManna,
+  serializeMannaParts,
+  toBase64,
+  toBase64Parts,
   touchParticipant,
   uid,
   type Annotation,
-  type BlobStore,
+  type BlobEnc,
+  type BlobParts,
   type CommentGroup,
   type MannaDoc,
   type Runtime,
@@ -43,10 +46,16 @@ export interface LinkInput {
 
 export interface ExportResult {
   file: string;
-  html: string;
+  /** .terr.html 한 장 — 한 글로 만들지 않는다(큰 영상이 있으면 V8 글자 수 한계를 넘는다) */
+  blob: Blob;
   screens: number;
   comments: number;
+  /** 저장소에 없거나 읽지 못해 문서에서 뺀 그림 · 영상 자리 수 */
+  dropped: number;
 }
+
+/** 실패 · 뺀 것은 원인과 값을 남긴다 (화면에는 띄우지 않는다) */
+const warn = (what: string, ...v: unknown[]) => console.warn(`테라리움: ${what}`, ...v.map((x) => (x instanceof Error ? `${x.name}: ${x.message}` : typeof x === 'string' ? x : JSON.stringify(x))));
 
 const safe = (s: string) => s.replace(/[\\/:*?"<>|]+/g, '_').trim();
 
@@ -196,7 +205,8 @@ export function buildLinkDoc(input: LinkInput, at = new Date().toISOString()): M
   };
 
   const screen = siteScreen('SCR-001', input.url || input.page, title, input.comments.map((c) => toAnnotation(c, groupOf(c), author)), at);
-  const memos = input.memos.filter((m) => m.title.trim() || m.body.trim());
+  // 본문이 빈 메모(새로 만든 "메모 1" 그대로)는 빈 노트 탭이 되므로 넣지 않는다
+  const memos = input.memos.filter((m) => m.body.trim());
   if (memos.length) {
     const [first, ...more] = memos;
     screen.notes = first.body;
@@ -218,15 +228,70 @@ async function runtime(): Promise<Runtime> {
   return { js: await get('manna-runtime.js'), css: await get('manna-runtime.css') };
 }
 
-/** 문서가 쓰는 그림 · 영상을 담아 .terr.html 글로 */
-async function pack(doc: MannaDoc): Promise<string> {
-  const blobs: BlobStore = new Map();
+/** 한 번에 읽는 바이트 — 3 의 배수(base64 조각을 이어 붙이면 통째로 한 것과 같다). 12MB → 글자 16M */
+const READ = 3 * 4 * 1024 * 1024;
+/** 이보다 크면 저장 크기를 남긴다 */
+const BIG = 256 * 1024 * 1024;
+
+/** 블롭 하나를 base64 조각들로 — 조각마다 바로 Blob 으로 넘겨 글이 쌓이지 않게(수백 MB 영상도 메모리에 한 번에 올리지 않는다) */
+async function encodeParts(data: Blob, enc: BlobEnc): Promise<Blob[]> {
+  if (enc === 'gz64') return toBase64Parts(await gzip(new Uint8Array(await data.arrayBuffer()))).map((p) => new Blob([p]));
+  const out: Blob[] = [];
+  for (let at = 0; at < data.size; at += READ) out.push(new Blob([toBase64(new Uint8Array(await data.slice(at, at + READ).arrayBuffer()))]));
+  return out;
+}
+
+/** 저장소에 없는 · 읽지 못한 그림 · 영상 자리를 문서에서 뺀다 — 그 Comment 의 글 · 다른 그림은 그대로 */
+function dropRefs(doc: MannaDoc, bad: Map<string, string>): number {
+  let n = 0;
+  const gone = (a: Annotation, kind: string, sha: string) => {
+    n++;
+    warn('저장 — 그림 · 영상 자리를 문서에서 뺌', `sha=${sha}`, `comment=${a.id}`, `kind=${kind}`, `cause=${bad.get(sha)}`);
+  };
+  for (const s of doc.screens)
+    for (const a of s.annotations) {
+      if (a.shot && bad.has(a.shot.sha)) {
+        gone(a, 'shot', a.shot.sha);
+        delete a.shot;
+      }
+      if (a.clips) {
+        a.clips = a.clips.filter((c) => !bad.has(c.sha) || (gone(a, 'clip', c.sha), false));
+        if (!a.clips.length) delete a.clips;
+      }
+      if (a.images) {
+        a.images = a.images.filter((i) => !bad.has(i.sha) || (gone(a, 'image', i.sha), false));
+        if (!a.images.length) delete a.images;
+      }
+    }
+  return n;
+}
+
+/** 문서가 쓰는 그림 · 영상을 담아 .terr.html 한 장(Blob)으로 — 없는 · 깨진 것은 그 자리만 빼고 저장한다 */
+async function pack(doc: MannaDoc): Promise<{ blob: Blob; dropped: number }> {
+  const blobs = new Map<string, BlobParts<Blob>>();
+  const bad = new Map<string, string>();
+  let media = 0;
   for (const sha of referencedShas(doc)) {
-    const b = await getBlob(sha);
-    if (!b) throw new Error(`저장된 그림 · 영상 하나를 찾지 못했습니다 (${sha.slice(0, 8)})`);
-    blobs.set(sha, await encodeBlob(new Uint8Array(await b.data.arrayBuffer()), encFor(b.type)));
+    try {
+      const b = await getBlob(sha);
+      if (!b) {
+        bad.set(sha, '저장소에 없음');
+        continue;
+      }
+      if (!(b.data instanceof Blob)) {
+        bad.set(sha, `저장된 값이 Blob 이 아님(${typeof b.data})`);
+        continue;
+      }
+      const enc = encFor(b.type);
+      blobs.set(sha, { enc, data: await encodeParts(b.data, enc) });
+      media += b.data.size;
+    } catch (e) {
+      bad.set(sha, `${(e as Error).name}: ${(e as Error).message}`);
+    }
   }
-  return serializeManna(doc, blobs, await runtime());
+  const dropped = bad.size ? dropRefs(doc, bad) : 0;
+  if (media > BIG) warn('저장 — 그림 · 영상이 큼', `${(media / 1048576).toFixed(0)}MB`, `${blobs.size}개`);
+  return { blob: new Blob(serializeMannaParts(doc, blobs, await runtime()), { type: 'text/html' }), dropped };
 }
 
 const count = (doc: MannaDoc) => doc.screens.reduce((n, s) => n + s.annotations.length, 0);
@@ -234,8 +299,8 @@ const count = (doc: MannaDoc) => doc.screens.reduce((n, s) => n + s.annotations.
 /** 지금 링크를 테라리움 파일 하나로 — 버전을 붙이고, 서명이 있으면 쓴 사람이 빈 Comment 에 넣는다 */
 export async function exportLink(input: LinkInput): Promise<ExportResult> {
   const doc = buildLinkDoc(input);
-  const html = await pack(doc);
-  return { file: linkFileName(doc.meta.title, doc.meta.version), html, screens: doc.screens.length, comments: count(doc) };
+  const { blob, dropped } = await pack(doc);
+  return { file: linkFileName(doc.meta.title, doc.meta.version), blob, screens: doc.screens.length, comments: count(doc), dropped };
 }
 
 /* ── 예전 프로젝트 단위 내보내기 — 사이드 패널이 exportLink 로 옮겨 가면 지운다 ───────── */

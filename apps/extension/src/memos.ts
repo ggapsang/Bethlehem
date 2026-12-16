@@ -29,6 +29,8 @@ type Store = Record<string, Memo[]>;
 
 const newId = () => crypto.randomUUID().replace(/-/g, '').slice(0, 8);
 const now = () => new Date().toISOString();
+/** 실패는 원인과 값을 남긴다 (화면에는 띄우지 않는다 — 친 글은 편집기와 아래 PENDING 에 남는다) */
+const warn = (what: string, ...v: unknown[]) => console.warn(`테라리움: ${what}`, ...v.map((x) => (x instanceof Error ? `${x.name}: ${x.message}` : typeof x === 'string' ? x : JSON.stringify(x))));
 
 /* ── 저장 ─────────────────────────────────────────────────────────── */
 async function readAll(): Promise<Store> {
@@ -104,6 +106,50 @@ export function moveMemo(key: string, id: string, to: number): Promise<boolean> 
   });
 }
 
+/* ── 아직 저장소에 넣지 못한 본문 — 친 순간 localStorage(동기)에 둔다. 패널이 500ms 안에 닫히거나 저장이 실패해도 다음에 열 때 넣는다 ── */
+const PENDING = 'memoPending';
+type Pend = { page: string; id: string; body: string; at: string };
+function pendings(): Record<string, Pend> {
+  try {
+    return JSON.parse(localStorage.getItem(PENDING) ?? '{}') as Record<string, Pend>;
+  } catch (e) {
+    warn('메모 — 남겨 둔 본문을 읽지 못함', e);
+    return {};
+  }
+}
+function keepPending(p: Pend | null, key: string): void {
+  try {
+    const all = pendings();
+    if (p) all[key] = p;
+    else delete all[key];
+    if (Object.keys(all).length) localStorage.setItem(PENDING, JSON.stringify(all));
+    else localStorage.removeItem(PENDING);
+  } catch (e) {
+    warn('메모 — 본문을 남겨 두지 못함', key, e);
+  }
+}
+/** 남겨 둔 본문을 저장소에 — 저장소의 메모가 그 뒤에 고쳐졌으면 그쪽이 새것 */
+async function recoverPending(): Promise<number> {
+  let n = 0;
+  for (const [k, p] of Object.entries(pendings())) {
+    try {
+      const done = await change((all) => {
+        const m = holder(all, p.page, p.id)?.find((x) => x.id === p.id);
+        if (!m || m.updatedAt > p.at || m.body === p.body) return false;
+        m.body = p.body;
+        m.updatedAt = now();
+        return true;
+      });
+      if (done) n++;
+      // 메모가 없거나(지웠다) 더 새것이 있거나 넣었다 — 더 둘 까닭이 없다
+      if (pendings()[k]?.at === p.at) keepPending(null, k);
+    } catch (e) {
+      warn('메모 — 남겨 둔 본문을 넣지 못함(다음에 다시)', p.page, p.id, e);
+    }
+  }
+  return n;
+}
+
 /** 편집기 높이 — 모든 링크에 같이 (프로그램의 노트 칸 높이처럼 하나). null = 내용만큼 */
 const HKEY = 'memoHeight';
 async function heightOf(): Promise<number | null> {
@@ -132,7 +178,12 @@ let migrating: Promise<number> | null = null;
 export function migrateNotes(): Promise<number> {
   migrating ??= (async () => {
     if ((await chrome.storage.local.get(MIGRATED))[MIGRATED]) return 0;
-    const notes = (await allNotes()).filter((n) => n.body.trim());
+    // 본문이 글이 아닌 것(깨진 · 다른 모양의 예전 노트)은 그것만 건너뛴다 — 하나 때문에 옮기기가 통째로 막히지 않게
+    const notes = (await allNotes()).filter((n) => {
+      if (typeof n?.body === 'string') return !!n.body.trim();
+      warn('메모 — 예전 자유 노트의 본문이 글이 아니라 건너뜀', n?.page ?? '', Object.keys(n ?? {}).join(','));
+      return false;
+    });
     const n = await change((all) => {
       let moved = 0;
       for (const note of notes) {
@@ -263,12 +314,39 @@ const mounted = new Map<HTMLElement, Mounted>();
 /** 페이지마다 마지막에 고른 메모 */
 const lastPick = new Map<string, string>();
 
-function flush(m: Mounted): void {
+const pendKey = (p: { page: string; id: string }) => `${originOf(p.page)}|${p.id}`;
+/** 모아 둔 본문을 저장소에 — 실패하면 localStorage 에 남은 것을 다음에 연 때 넣는다 */
+function flush(m: Mounted): Promise<void> {
   clearTimeout(m.timer);
   const p = m.pending;
   m.pending = null;
-  if (p) void saveMemo(p.page, p.id, { body: p.body });
+  if (!p) return Promise.resolve();
+  const at = now();
+  return saveMemo(p.page, p.id, { body: p.body }).then(
+    (r) => {
+      if (!r) warn('메모 — 저장할 메모가 저장소에 없음', p.page, p.id);
+      const k = pendKey(p);
+      if (pendings()[k]?.body === p.body) keepPending(null, k);
+    },
+    (e: Error) => {
+      warn('메모 — 본문을 저장하지 못함(남겨 둔 것을 다음에 넣는다)', p.page, p.id, `${p.body.length}자`, e);
+      keepPending({ ...p, at }, pendKey(p));
+    },
+  );
 }
+
+/** 모든 메모 칸의 모아 둔 본문을 지금 저장소에 — 저장(Ctrl+S)이 문서를 묶기 전에 */
+export async function flushMemos(): Promise<void> {
+  await Promise.all([...mounted.values()].map(flush));
+  await chain;
+}
+
+// 패널이 닫히거나 가려지면 — 남은 본문을 바로(동기로 localStorage 에도 이미 있다)
+const flushAll = () => void flushMemos();
+addEventListener('pagehide', flushAll);
+addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') flushAll();
+});
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text = ''): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
@@ -311,12 +389,13 @@ function editor(m: Mounted, memo: Memo): HTMLElement {
           const x = m.list.find((y) => y.id === id);
           if (x) x.body = body;
           m.pending = { page, id, body };
+          keepPending({ page, id, body, at: now() }, pendKey(m.pending));
           // 체크박스는 바로, 타이핑은 잠깐 모아서
-          if (u.transactions.some((t) => t.isUserEvent('input.check'))) return flush(m);
+          if (u.transactions.some((t) => t.isUserEvent('input.check'))) return void flush(m);
           clearTimeout(m.timer);
-          m.timer = setTimeout(() => flush(m), 500) as unknown as number;
+          m.timer = setTimeout(() => void flush(m), 500) as unknown as number;
         }),
-        EditorView.domEventHandlers({ blur: () => flush(m) }),
+        EditorView.domEventHandlers({ blur: () => void flush(m) }),
       ],
     }),
   });
@@ -342,8 +421,9 @@ function xButton(m: Mounted, memo: Memo): HTMLButtonElement {
     m.list = m.list.filter((y) => y.id !== memo.id);
     m.cur = m.list[Math.min(at, m.list.length - 1)]?.id ?? null;
     if (m.cur) lastPick.set(m.page, m.cur);
+    keepPending(null, pendKey({ page: m.page, id: memo.id }));
     draw(m);
-    await removeMemo(m.page, memo.id);
+    await removeMemo(m.page, memo.id).catch((e: Error) => warn('메모 — 지우지 못함', m.page, memo.id, e));
   };
   return x;
 }
@@ -361,7 +441,7 @@ function draw(m: Mounted): void {
     fold.onclick = () => {
       flush(m);
       m.folded = !m.folded;
-      void setFolded(m.page, ['memo'], m.folded);
+      void setFolded(m.page, ['memo'], m.folded).catch((e: Error) => warn('메모 — 접기를 기억하지 못함', m.page, e));
       draw(m);
     };
     row.append(fold);
@@ -384,7 +464,10 @@ function draw(m: Mounted): void {
         const v = input.value.trim();
         if (save && v && v !== memo.title) {
           memo.title = v;
-          void saveMemo(m.page, memo.id, { title: v });
+          void saveMemo(m.page, memo.id, { title: v }).then(
+            (r) => void (r || warn('메모 — 이름을 바꿀 메모가 저장소에 없음', m.page, memo.id)),
+            (e: Error) => warn('메모 — 이름을 저장하지 못함', m.page, memo.id, v, e),
+          );
         }
         draw(m);
       };
@@ -409,7 +492,7 @@ function draw(m: Mounted): void {
       name.onclick = () => {
         if (m.folded) {
           m.folded = false;
-          void setFolded(m.page, ['memo'], false);
+          void setFolded(m.page, ['memo'], false).catch((e: Error) => warn('메모 — 접기를 기억하지 못함', m.page, e));
           m.cur = memo.id;
           lastPick.set(m.page, memo.id);
           return draw(m);
@@ -430,12 +513,17 @@ function draw(m: Mounted): void {
   add.type = 'button';
   add.setAttribute('aria-label', '메모 추가');
   add.onclick = async () => {
-    flush(m);
-    const memo = await addMemo(m.page);
+    void flush(m);
+    let memo: Memo;
+    try {
+      memo = await addMemo(m.page);
+    } catch (e) {
+      return warn('메모 — 새 메모를 만들지 못함', m.page, e);
+    }
     if (mounted.get(m.host) !== m) return;
     m.list.push(memo);
     m.cur = memo.id;
-    if (m.folded) void setFolded(m.page, ['memo'], (m.folded = false));
+    if (m.folded) void setFolded(m.page, ['memo'], (m.folded = false)).catch((e: Error) => warn('메모 — 접기를 기억하지 못함', m.page, e));
     lastPick.set(m.page, memo.id);
     draw(m);
     m.view?.focus();
@@ -490,7 +578,7 @@ function draggableTab(m: Mounted, tab: HTMLElement, id: string): void {
     rest.splice(at, 0, moving);
     m.list = rest;
     draw(m);
-    void moveMemo(m.page, from, at);
+    void moveMemo(m.page, from, at).catch((e: Error) => warn('메모 — 차례를 저장하지 못함', m.page, from, at, e));
   };
 }
 
@@ -515,7 +603,7 @@ function grip(box: HTMLElement): HTMLElement {
       g.removeEventListener('pointermove', move);
       g.removeEventListener('pointerup', up);
       g.removeEventListener('pointercancel', up);
-      void setHeight(editorHeight);
+      void setHeight(editorHeight).catch((e: Error) => warn('메모 — 높이를 기억하지 못함', editorHeight, e));
     };
     g.addEventListener('pointermove', move);
     g.addEventListener('pointerup', up);
@@ -524,7 +612,7 @@ function grip(box: HTMLElement): HTMLElement {
   g.ondblclick = () => {
     editorHeight = null;
     sizeBox(box);
-    void setHeight(null);
+    void setHeight(null).catch((e: Error) => warn('메모 — 높이를 기억하지 못함', null, e));
   };
   return g;
 }
@@ -590,10 +678,22 @@ export function mountMemos(host: HTMLElement, page: string): void {
   mounted.set(host, m);
   host.replaceChildren();
   void (async () => {
-    await migrateNotes().catch(() => 0);
-    const list = await memosOf(page);
-    m.folded = (await foldedOf(page).catch(() => new Set<string>())).has('memo');
-    editorHeight = await heightOf().catch(() => null);
+    await migrateNotes().catch((e: Error) => warn('메모 — 예전 자유 노트를 옮기지 못함(다음에 다시)', e));
+    await recoverPending().catch((e: Error) => warn('메모 — 남겨 둔 본문을 넣지 못함', e));
+    const list = await memosOf(page).catch((e: Error) => {
+      warn('메모 — 메모를 읽지 못함', page, e);
+      return [] as Memo[];
+    });
+    m.folded = (
+      await foldedOf(page).catch((e: Error) => {
+        warn('메모 — 접기를 읽지 못함', page, e);
+        return new Set<string>();
+      })
+    ).has('memo');
+    editorHeight = await heightOf().catch((e: Error) => {
+      warn('메모 — 높이를 읽지 못함', e);
+      return null;
+    });
     if (mounted.get(host) !== m) return;
     m.list = list.map((x) => ({ ...x }));
     const last = lastPick.get(page);
@@ -606,9 +706,9 @@ export function mountMemos(host: HTMLElement, page: string): void {
 export async function foldMemos(on: boolean): Promise<void> {
   for (const m of mounted.values()) {
     if (!m.host.isConnected || m.folded === on) continue;
-    flush(m);
+    void flush(m);
     m.folded = on;
     if (m.list.length) draw(m);
-    await setFolded(m.page, ['memo'], on);
+    await setFolded(m.page, ['memo'], on).catch((e: Error) => warn('메모 — 접기를 기억하지 못함', m.page, e));
   }
 }

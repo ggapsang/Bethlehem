@@ -866,7 +866,8 @@ export const extSpecs: Spec[] = [
           const x = await (chrome as unknown as { developerPrivate: DP }).developerPrivate.getExtensionInfo(i);
           // 'redundant with the required permissions' — 스모크가 host_permissions 를 <all_urls> 로 바꿔 생기는 것(실제 확장에는 없다)
           const man = (x.manifestErrors ?? []).map((r) => r.message).filter((m) => !/is redundant with the required permissions/.test(m));
-          return [...(x.runtimeErrors ?? []).map((r) => `${r.message} @ ${r.source ?? r.contextUrl ?? ''}`), ...man];
+          // '테라리움: ' — 확장이 일부러 남기는 경고(실패 원인 · 값)는 오류가 아니다
+          return [...(x.runtimeErrors ?? []).filter((r) => !r.message.startsWith('테라리움: ')).map((r) => `${r.message} @ ${r.source ?? r.contextUrl ?? ''}`), ...man];
         }, e.id);
       const reload = () => ext.evaluate((i) => (chrome as unknown as { developerPrivate: DP }).developerPrivate.reload(i, { failQuietly: true }).then(() => null, (x: Error) => x.message), e.id);
       /** 다시 불러온 뒤의 새 워커 */
@@ -1087,7 +1088,7 @@ export const extSpecs: Spec[] = [
       await wait(1500);
       const list2 = await ext2.evaluate(async (i) => {
         const x = await (chrome as unknown as { developerPrivate: DP }).developerPrivate.getExtensionInfo(i);
-        return (x.runtimeErrors ?? []).map((r) => r.message);
+        return (x.runtimeErrors ?? []).map((r) => r.message).filter((m) => !m.startsWith('테라리움: '));
       }, e2.id);
       check('다시 켠 크롬 — 확장 오류 목록 비어 있음', list2.length === 0, list2.join(' | '));
       check('다시 켠 크롬 — 탭 콘솔 오류 없음', pageErrs.length === 0, pageErrs.join(' | '));

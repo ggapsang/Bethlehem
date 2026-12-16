@@ -11,6 +11,17 @@ export function toBase64(bytes: Uint8Array): string {
   return btoa(s);
 }
 
+/** base64 조각 하나의 바이트 수 — 3 의 배수(조각을 이어 붙이면 통째로 한 것과 같다). 3MB → 글자 4M */
+export const B64_PART = 3 * 1024 * 1024;
+
+/** 큰 바이트를 base64 조각들로 — 통째로 하면 V8 글자 수 한계(약 5억 자) · btoa 한계를 넘는다. 이어 붙이면 toBase64(bytes) 와 같다 */
+export function toBase64Parts(bytes: Uint8Array, part = B64_PART): string[] {
+  const size = Math.max(3, part - (part % 3));
+  const out: string[] = [];
+  for (let i = 0; i < bytes.length; i += size) out.push(toBase64(bytes.subarray(i, i + size)));
+  return out;
+}
+
 export function fromBase64(b64: string): Uint8Array {
   const s = atob(b64);
   const out = new Uint8Array(s.length);
