@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { decodeBlob, encFor, encodeBlob, sha256, typeFor } from './codec';
+import { decodeBlob, encFor, encodeBlob, sha256, toBase64, toBase64Parts, typeFor } from './codec';
 import { displayNo, moveAnnotation, newDoc, nextScreenId, setField } from './doc';
-import { isManna, parseManna, referencedShas, scriptSafeJs, serializeManna } from './manna-file';
+import { isManna, parseManna, referencedShas, scriptSafeJs, serializeManna, serializeMannaParts } from './manna-file';
 import type { Annotation, BlobStore, MannaDoc, Screen, ScreenVersion } from './types';
 import { absolutize, buildIndex, cssRefs, entryUrlOf, lookup, pkgPath, pkgUrl, rewriteCss, rewriteSrcset } from './vfs';
 
@@ -148,6 +148,27 @@ describe('manna-file', () => {
     const lines = (m[1] === 'gz64' ? gunzipSync(raw) : raw).toString('utf8').split('\n');
     expect(lines.findIndex((l) => l.includes(`id="${c.anchor.fp.id}"`)) + 1).toBe(3);
     expect(c.anchor.html).toContain('설비 정보');
+  });
+
+  it('base64 조각 — 3바이트 경계로 잘라 이어 붙이면 통째로 한 것과 같다(크기 · 조각 크기 모두)', () => {
+    for (const n of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 31, 1000]) {
+      const b = Uint8Array.from({ length: n }, (_, i) => (i * 37 + 11) & 255);
+      for (const part of [1, 2, 3, 4, 6, 7, 9, 64]) expect(toBase64Parts(b, part).join('')).toBe(toBase64(b));
+    }
+    expect(toBase64Parts(new Uint8Array(0))).toEqual([]);
+  });
+
+  it('조각으로 쓴 문서 — 이어 붙이면 한 글로 쓴 것과 같고, 큰 블롭을 조각으로 넣어도 되읽힌다', async () => {
+    const doc = newDoc('조각');
+    const big = Uint8Array.from({ length: 100_003 }, (_, i) => (i * 7) & 255);
+    const sha = await sha256(big);
+    doc.screens.push({ id: 'S', title: 's', notes: '', annotations: [annotation({ clips: [{ id: 'c', sha, type: 'video/webm', ms: 1, w: 1, h: 1, author: '', at: '' }] })], versions: [] });
+    const whole = serializeManna(doc, new Map([[sha, await encodeBlob(big, 'b64')]]), { js: 'j', css: 'c' });
+    const parts = serializeMannaParts(doc, new Map([[sha, { enc: 'b64' as const, data: toBase64Parts(big, 999) }]]), { js: 'j', css: 'c' });
+    expect(parts.length).toBeGreaterThan(100);
+    expect(parts.join('')).toBe(whole);
+    const back = parseManna(parts.join(''));
+    expect(await decodeBlob(back.blobs.get(sha)!)).toEqual(big);
   });
 
   it('없는 블롭을 참조하면 저장을 멈춘다', () => {

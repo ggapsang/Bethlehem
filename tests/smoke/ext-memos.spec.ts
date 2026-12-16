@@ -57,6 +57,8 @@ export const extMemoSpecs: Spec[] = [
       const e = await launchExt();
       const p = await e.ctx.newPage();
       p.on('dialog', (d) => void d.accept());
+      const warns: string[] = [];
+      p.on('console', (m) => void (m.type() === 'warning' && warns.push(m.text())));
       await p.goto(`chrome-extension://${e.id}/panel.html`);
       await wait(300);
 
@@ -81,6 +83,8 @@ export const extMemoSpecs: Spec[] = [
         await new Promise((ok) => {
           const t = db.transaction('notes', 'readwrite');
           t.objectStore('notes').put({ page, url: page + '?q=1', pageTitle: '옛 페이지', body: '옛 노트', updatedAt: new Date().toISOString() });
+          // 모양이 다른 노트(본문 칸 없음) — 이것 하나 때문에 옮기기가 통째로 막히면 안 된다(예전엔 조용히 막혔다)
+          t.objectStore('notes').put({ page: page.replace('a.test', 'z.test'), text: '모양이 다른 노트', updatedAt: new Date().toISOString() });
           t.oncomplete = ok;
         });
         db.close();
@@ -95,6 +99,7 @@ export const extMemoSpecs: Spec[] = [
 
       // 옮기기 — "메모 1" 에 옛 노트
       const t0 = await until(async () => ((await tabs(p)).length ? tabs(p) : null), 5000);
+      check('모양이 다른 예전 노트 — 그것만 건너뛰고 경고', !!(await until(() => warns.find((w) => w.includes('예전 자유 노트의 본문이 글이 아니라 건너뜀') && w.includes('z.test')) ?? null, 3000)), warns.join(' | '));
       check('옛 자유 노트 → 메모 1', t0?.length === 1 && t0[0]!.text === '메모 1' && t0[0]!.on, JSON.stringify(t0));
       check('메모 1 본문', (await lines(p)).join('\n') === '옛 노트', JSON.stringify(await lines(p)));
       const again = await p.evaluate(() => (window as unknown as { terr_memos: { migrateNotes: () => Promise<number> } }).terr_memos.migrateNotes());

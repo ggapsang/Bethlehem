@@ -98,4 +98,23 @@ assert.equal(fileNameFor({ title: '목록 화면', page: PAGE, version: '' }), '
   assert.equal(w.changelog.at(-1)?.author, '');
 }
 
+// 본문이 빈 메모(새로 만든 "메모 1" 그대로)는 노트 탭으로 넣지 않는다 — 제목만 있어도
+{
+  const m = roundTrip({ ...input(), memos: [{ title: '메모 1', body: '' }, { title: '메모 2', body: '  \n ' }] });
+  assert.equal(m.screens[0].notes, '');
+  assert.equal(m.screens[0].notesTitle, undefined);
+  assert.equal(m.screens[0].moreNotes, undefined);
+  const k = roundTrip({ ...input(), memos: [{ title: '메모 1', body: '' }, { title: '둘', body: '글' }] });
+  assert.equal(k.screens[0].notesTitle, '둘');
+  assert.equal(k.screens[0].notes, '글');
+  assert.equal(k.screens[0].moreNotes, undefined);
+}
+// 빈 사이트 — Comment · 메모 · 그룹 없이도 문서 한 장
+{
+  const e = roundTrip({ ...input(), comments: [], memos: [], groups: [] });
+  assert.equal(e.screens.length, 1);
+  assert.equal(e.screens[0].annotations.length, 0);
+  assert.equal(e.meta.groups, undefined);
+}
+
 console.log('ext-export: 통과');

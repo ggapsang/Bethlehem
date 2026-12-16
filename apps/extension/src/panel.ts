@@ -16,7 +16,7 @@ import { exportLink, fileNameFor, lastVersion, recordVersion, versionOr } from '
 import { forgetHandle, getHandle, pickFile, picker, setHandle, writable, writeFile, type FileHandle } from './files';
 import { foldedOf, setFolded } from './fold';
 import { cardButtons, closePop, groupButton, initJira, JIRA_VIS_OFF, JIRA_VIS_ON, jiraVisible, keyChip, loadJira, loadJiraVis, maybeSync, reanchorPop, sendMany, setJiraVis, type BatchHooks } from './jira-ui';
-import { foldMemos, memosOf, mountMemos } from './memos';
+import { flushMemos, foldMemos, memosOf, mountMemos } from './memos';
 import { arrange, layoutOf, orderOf, sameItem, setLayout, sortBy, type Item } from './order';
 import { initUndo } from './undo-key';
 import { CHECK_OFF, CHECK_ON, groupPath, originOf, pageKey, sameSite, subtree, setShowDone, settings, showDoneOf, shortUrl, type ExtComment, type Group, type RecDisplay, type RecState, type Settings, type ToContent, type ToWorker } from './shared';
@@ -24,6 +24,29 @@ import { CHECK_OFF, CHECK_ON, groupPath, originOf, pageKey, sameSite, subtree, s
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const send = <T = unknown>(m: ToWorker): Promise<T> => chrome.runtime.sendMessage(m);
 const toTab = (m: ToContent) => (tab?.id == null ? Promise.reject(new Error('no tab')) : chrome.tabs.sendMessage(tab.id, m));
+/** 실패는 원인과 값을 콘솔에 남긴다 — 화면에는 사용자가 할 일이 있을 때만 */
+const fmt = (x: unknown) => (x instanceof Error ? `${x.name}: ${x.message}` : typeof x === 'string' ? x : (JSON.stringify(x) ?? String(x)).slice(0, 400));
+const warn = (what: string, ...v: unknown[]) => console.warn(`테라리움: ${what}`, ...v.map(fmt));
+/** 보낸 것 — 글 · 그림은 빼고(길다) 종류 · id 등만 */
+const brief = (m: ToWorker) => {
+  const { body, images, ...rest } = m as Record<string, unknown>;
+  return { ...rest, ...(typeof body === 'string' ? { bodyLen: body.length } : {}), ...(Array.isArray(images) ? { images: images.length } : {}) };
+};
+/** 서비스 워커에 — 던지거나 { error } 로 답하면(background 는 예외를 { error } 로 돌려준다) 원인과 보낸 것을 남기고 { error } */
+async function call<T>(m: ToWorker, what: string): Promise<{ v: T } | { error: string }> {
+  try {
+    const r = await send<T | { error: string }>(m);
+    if (r && typeof r === 'object' && 'error' in r) {
+      const error = String((r as { error: unknown }).error);
+      warn(what, error, brief(m));
+      return { error };
+    }
+    return { v: r as T };
+  } catch (e) {
+    warn(what, e, brief(m));
+    return { error: (e as Error).message };
+  }
+}
 /** 찍은 화면 · 녹화 클립 — 다시 그려도 같은 요소를 쓴다 (영상이 다시 불러와지며 돌지 않게). 키 = 종류:sha */
 const media = new Map<string, { url: string; node: HTMLImageElement | HTMLVideoElement }>();
 let used = new Set<string>();
@@ -37,9 +60,49 @@ let s: Settings = { sites: [], groups: [], sig: '' };
 let editing: string | null = null; // 편집 중인 Comment 카드
 /** 답글을 쓰는 중인 Comment 카드 */
 let replying: string | null = null;
-/** 이름을 받는 중 — null: 맨 위에 새 그룹, 그룹 id: 그 안에 새 그룹 */
+/** 이름을 받는 중 — null: 맨 위에 새 그룹, 그룹 id: 그 안에 새 그룹. namingSite = 그 사이트(다른 사이트로 갔다 와도 그대로) */
 let naming: string | null | undefined;
+let namingSite = '';
 let renaming: string | null = null;
+/** 쓰는 중인 칸(편집 카드 · 답글 칸 · 그룹 이름 칸) — 다시 그려도(바뀜 방송 · 탭 제목 · 탭 바꾸기) 같은 요소를 그대로 둔다.
+ *  친 글 · 붙인 그림 · 커서가 남는다. 열쇠: edit:<id> · reply:<id> · name:<사이트>|<부모> · rename:<그룹 id> */
+const live = new Map<string, HTMLElement>();
+const liveOk = (k: string): boolean => {
+  const i = k.indexOf(':');
+  const kind = k.slice(0, i);
+  const id = k.slice(i + 1);
+  if (kind === 'edit') return editing === id;
+  if (kind === 'reply') return replying === id;
+  if (kind === 'name') return naming !== undefined && id === `${namingSite}|${naming ?? ''}`;
+  if (kind === 'rename') return renaming === id;
+  return false;
+};
+/** 다음에 목록을 갈아 끼운 뒤 포커스 · 커서를 둘 곳 — 새 카드에 옮겨 담는 순간(문서에서 빠질 때) 포커스가 빠지므로 그 전에 적어 둔다 */
+type Focus = { el: HTMLElement; s: number | null; e: number | null; d?: 'forward' | 'backward' | 'none'; top: number };
+let refocus: Focus | null = null;
+const snapFocus = (a: Element | null): Focus | null => {
+  if (!(a instanceof HTMLElement)) return null;
+  const f = a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement ? a : null;
+  return { el: a, s: f?.selectionStart ?? null, e: f?.selectionEnd ?? null, d: f?.selectionDirection ?? undefined, top: a.scrollTop };
+};
+/** 새로 만든 칸 — 목록에 들어간 뒤 포커스 (들어가기 전에 부르면 포커스가 가지 않는다) */
+const focusAfterSwap = (n: HTMLElement | null) => {
+  if (n) refocus = { el: n, s: null, e: null, top: 0 };
+};
+/** 그 칸 — 있으면 그대로, 없으면 만든다 */
+const keepLive = <T extends HTMLElement>(k: string, make: () => T): T => {
+  const hit = live.get(k);
+  if (hit && liveOk(k)) {
+    if (hit.contains(document.activeElement)) refocus = snapFocus(document.activeElement);
+    return hit as T;
+  }
+  const n = make();
+  live.set(k, n);
+  return n;
+};
+const pruneLive = () => {
+  for (const k of [...live.keys()]) if (!liveOk(k)) live.delete(k);
+};
 let memosFor = '';
 let seq = 0;
 /** 담는 곳('' = 맨 위, 그룹 id)마다 보이는 차례 — 카드와 그룹이 섞인다. Comment 마다 든 그룹 */
@@ -85,8 +148,9 @@ async function mediaNode<K extends 'img' | 'video'>(kind: K, sha: string, my: nu
     used.add(key);
     return hit.node as HTMLElementTagNameMap[K];
   }
-  const b = await getBlob(sha);
-  if (!b || my !== seq) return null;
+  const b = await getBlob(sha).catch((e: Error) => void warn('카드 — 그림 · 영상을 읽지 못함', sha, e));
+  if (b && !(b.data instanceof Blob)) warn('카드 — 저장된 그림 · 영상 값이 Blob 이 아님', sha, typeof b.data);
+  if (!b || !(b.data instanceof Blob) || my !== seq) return null;
   const url = URL.createObjectURL(b.data);
   const node = el(kind);
   node.src = url;
@@ -116,6 +180,26 @@ const when = (iso: string) => new Date(iso).toLocaleString('ko-KR', { month: 'nu
 const isWeb = (u: string) => /^https?:/.test(u);
 const groupsHere = () => s.groups.filter((g) => sameSite(g.page, page));
 
+/** 목록을 갈아 끼운다 — 쓰는 중인 칸은 같은 요소라 옮겨질 뿐이지만, 옮기는 동안 포커스가 빠지므로 포커스 · 커서 · 스크롤을 되돌린다 */
+let swapping = false;
+function swapList(out: HTMLElement[]): void {
+  const snap = refocus ?? ($('list').contains(document.activeElement) ? snapFocus(document.activeElement) : null);
+  refocus = null;
+  swapping = true;
+  try {
+    $('list').replaceChildren(...out);
+  } finally {
+    swapping = false;
+  }
+  const act = snap?.el;
+  if (!snap || !act || !act.isConnected || document.activeElement === act || !$('list').contains(act)) return;
+  act.focus({ preventScroll: true });
+  if ((act instanceof HTMLInputElement || act instanceof HTMLTextAreaElement) && snap.s != null && snap.e != null) {
+    act.setSelectionRange(snap.s, snap.e, snap.d);
+    act.scrollTop = snap.top;
+  }
+}
+
 /* ── 그리기 ───────────────────────────────────────────────────────── */
 async function render(): Promise<void> {
   const my = ++seq;
@@ -127,12 +211,7 @@ async function render(): Promise<void> {
   const next = web ? originOf(url) : '';
   here = web ? pageKey(url) : '';
   if (next !== page) {
-    // 다른 링크 — 그 링크에 걸린 입력은 접는다
-    editing = null;
-    replying = null;
-    naming = undefined;
-    renaming = null;
-    moveAfter = null;
+    // 다른 사이트 — 메뉴 · 선택은 닫는다. 쓰는 중인 칸(편집 · 답글 · 그룹 이름)은 그대로 둔다: 돌아오면 친 글 그대로 보인다
     if (!batch) endSelect();
     anchor = null;
     closeGroupMenu();
@@ -154,11 +233,13 @@ async function render(): Promise<void> {
     closeGroupMenu();
     return void $('list').replaceChildren();
   }
-  folded = await foldedOf(page).catch(() => new Set<string>());
-  const order = await orderOf(page).catch(() => [] as string[]);
-  const saved = await layoutOf(page).catch(() => ({}) as Record<string, Item[]>);
-  showDone = await showDoneOf(page).catch(() => false);
-  await loadJiraVis(page).catch(() => true);
+  // 읽지 못하면 기본값으로 그린다(목록은 보인다) — 원인은 남긴다
+  const or = <T,>(what: string, v: T) => (e: Error): T => (warn(what, page, e), v);
+  folded = await foldedOf(page).catch(or('접기를 읽지 못함', new Set<string>()));
+  const order = await orderOf(page).catch(or('차례를 읽지 못함', [] as string[]));
+  const saved = await layoutOf(page).catch(or('배치를 읽지 못함', {} as Record<string, Item[]>));
+  showDone = await showDoneOf(page).catch(or('완료 보기를 읽지 못함', false));
+  await loadJiraVis(page).catch(or('Jira 표시를 읽지 못함', true));
   if (my !== seq) return;
   const title = tab?.title?.trim() || list.find((c) => c.pageTitle)?.pageTitle || shortUrl(page);
   $('l-title').textContent = title;
@@ -212,13 +293,17 @@ async function render(): Promise<void> {
 
   const tree = async (parent: string | undefined): Promise<HTMLElement[]> => {
     const out: HTMLElement[] = [];
-    if (naming !== undefined && (naming ?? undefined) === parent) {
+    if (naming !== undefined && namingSite === page && (naming ?? undefined) === parent) {
       // 카드의 그룹 메뉴 "+ 새 그룹" 에서 왔으면 — 만든 그룹으로 그 Comment 를 옮긴다
       const mv = moveAfter;
-      out.push(nameInput('', async (name) => {
-        const g = await send<Group | { error: string }>({ t: 'addGroup', page, name, ...(parent ? { parent } : {}) });
-        if (mv && g && 'id' in g) await send({ t: 'move', id: mv, group: g.id });
-      }));
+      const site = page;
+      const k = `name:${site}|${parent ?? ''}`;
+      out.push(keepLive(k, () => nameInput(k, '', async (name) => {
+        const r = await call<Group>({ t: 'addGroup', page: site, name, ...(parent ? { parent } : {}) }, '그룹 만들기');
+        if ('error' in r) return r.error;
+        if (mv) await call({ t: 'move', id: mv, group: r.v.id }, '만든 그룹으로 Comment 옮기기');
+        return true;
+      })));
     }
     for (const it of layout.get(parent ?? '') ?? []) {
       if (it.k === 'g') {
@@ -233,7 +318,8 @@ async function render(): Promise<void> {
   };
   const out = await tree(undefined);
   if (my !== seq) return;
-  $('list').replaceChildren(...out);
+  swapList(out);
+  pruneLive();
   reanchorGroupMenu();
   reanchorPop();
   maybeSync();
@@ -269,19 +355,27 @@ async function render(): Promise<void> {
   jv.innerHTML = `${shown ? JIRA_VIS_ON : JIRA_VIS_OFF}<span>${sentN}</span>`;
 }
 
-/** 그룹 이름 받기 — Enter 로 넣고, Esc · 빈칸으로 그만 */
-function nameInput(value: string, done: (name: string) => unknown): HTMLInputElement {
+/** 그룹 이름 받기 — Enter 로 넣고, Esc · 빈칸으로 그만. 넣지 못하면(done 이 이유 글을 돌려주면) 친 이름은 칸에 그대로 */
+function nameInput(key: string, value: string, done: (name: string) => Promise<true | string> | unknown): HTMLInputElement {
   const i = el('input', 'field name-in');
   i.value = value;
   i.maxLength = 80;
   let over = false;
+  let busy = false;
   const finish = async (ok: boolean) => {
-    if (over) return;
+    if (over || busy) return;
+    const v = i.value.trim();
+    if (ok && v) {
+      busy = true;
+      const r = await done(v);
+      busy = false;
+      if (typeof r === 'string') return say(`그룹 이름을 넣지 못했습니다 — ${r}`, true);
+    }
     over = true;
+    if (live.get(key) === i) live.delete(key);
     naming = undefined;
     renaming = null;
     moveAfter = null;
-    if (ok && i.value.trim()) await done(i.value.trim());
     await render();
   };
   i.onkeydown = (e) => {
@@ -289,9 +383,16 @@ function nameInput(value: string, done: (name: string) => unknown): HTMLInputEle
     if (e.key === 'Enter') void finish(true);
     if (e.key === 'Escape') void finish(false);
   };
-  i.onblur = () => void finish(true);
+  // 다시 그리느라 잠깐 빠진 것(swapList 가 포커스를 되돌린다) · 다른 사이트로 가서 안 보이게 된 것은 넣지 않는다 — 사용자가 다른 데를 누른 것만
+  i.onblur = () => {
+    if (swapping) return;
+    setTimeout(() => {
+      if (document.activeElement === i || !i.isConnected) return;
+      void finish(true);
+    }, 0);
+  };
   i.onclick = (e) => e.stopPropagation();
-  queueMicrotask(() => i.focus());
+  focusAfterSwap(i);
   return i;
 }
 
@@ -309,7 +410,13 @@ async function groupBox(g: Group, n: number, inner: HTMLElement[]): Promise<HTML
   const tog = foldTag('', !isClosed);
   tog.classList.add('sq');
   head.append(tog);
-  if (renaming === g.id) head.append(nameInput(g.name, (name) => send({ t: 'renameGroup', id: g.id, name })));
+  if (renaming === g.id) {
+    const k = `rename:${g.id}`;
+    head.append(keepLive(k, () => nameInput(k, g.name, async (name) => {
+      const r = await call({ t: 'renameGroup', id: g.id, name }, '그룹 이름 바꾸기');
+      return 'error' in r ? r.error : true;
+    })));
+  }
   else head.append(el('span', 'name', g.name), el('span', 'count', String(n)));
   head.append(el('span', 'grow'), groupButton(g), add, del);
   const body = el('div', 'group-body');
@@ -333,18 +440,23 @@ async function groupBox(g: Group, n: number, inner: HTMLElement[]): Promise<HTML
     e.stopPropagation();
     closed.delete(g.id);
     naming = g.id;
+    namingSite = page;
     void render();
   };
   del.onclick = async (e) => {
     e.stopPropagation();
     if (!confirm(`그룹 "${g.name}" 지우기`)) return;
-    await send({ t: 'removeGroup', id: g.id });
+    const r = await call({ t: 'removeGroup', id: g.id }, '그룹 지우기');
+    if ('error' in r) say(`그룹을 지우지 못했습니다 — ${r.error}`, true);
   };
   return box;
 }
 
 /** Comment 카드 — 편집(연필) · 그룹 고르기(폴더 + 그룹 이름, 누르면 메뉴) · 지우기(휴지통) */
 async function card(c: ExtComment, n: number, groups: Group[], my: number): Promise<HTMLElement> {
+  // 고치는 중 — 앞서 그린 편집 카드를 그대로 (친 글 · 붙인 그림 · 커서)
+  const editKey = `edit:${c.id}`;
+  if (editing === c.id && live.has(editKey)) return keepLive(editKey, () => el('article'));
   const cardEl = el('article', 'card');
   cardEl.dataset.id = c.id;
   const isFolded = folded.has(c.id) && editing !== c.id;
@@ -369,7 +481,7 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
   check.setAttribute('aria-pressed', String(!!c.done));
   check.onclick = (e) => {
     e.stopPropagation();
-    void send({ t: 'done', id: c.id, on: !c.done });
+    void call({ t: 'done', id: c.id, on: !c.done }, '완료 바꾸기');
   };
   // 완료 체크는 머리 오른쪽 끝. 접은 카드는 보낸 이슈 키를 제목 옆에
   const chip = isFolded ? keyChip(c) : null;
@@ -398,10 +510,22 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
     acts.append(imgs.button, el('span', 'grow'), no, ok);
     cardEl.append(title, body, imgs.strip, acts);
     no.onclick = () => ((editing = null), void render());
+    // 한 번에 하나만 — 두 번 눌러도(Ctrl+Enter 연타) 한 번. 저장하지 못하면 칸을 그대로 두고 친 글도 그대로
+    let busy = false;
     const save = async () => {
+      if (busy) return;
       if (!title.value.trim() && !body.value.trim() && !imgs.refs.length) return body.focus();
-      await send({ t: 'update', id: c.id, title: title.value, body: body.value, images: imgs.refs });
-      editing = null;
+      busy = true;
+      ok.disabled = true;
+      const r = await call<ExtComment | null>({ t: 'update', id: c.id, title: title.value, body: body.value, images: imgs.refs }, 'Comment 고치기');
+      busy = false;
+      ok.disabled = false;
+      const why = 'error' in r ? r.error : r.v ? '' : '그 Comment 가 저장소에 없습니다';
+      if (why) {
+        if (!('error' in r)) warn('Comment 고치기 — 그 Comment 가 저장소에 없음', c.id);
+        return say(`고친 것을 저장하지 못했습니다 — ${why}`, true);
+      }
+      if (editing === c.id) editing = null;
       await render();
     };
     ok.onclick = save;
@@ -409,7 +533,8 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void save();
       if (e.key === 'Escape') no.click();
     };
-    queueMicrotask(() => body.focus());
+    focusAfterSwap(body);
+    live.set(editKey, cardEl);
     return cardEl;
   }
   // 카드를 누르면 페이지에서 그 Comment 를 연다 (화면 전체 Comment 는 화면 가운데에)
@@ -418,7 +543,8 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
   head.onclick = (e) => {
     if (e.shiftKey) return shiftPick(c.id);
     anchor = c.id;
-    void toTab({ t: 'select', id: c.id }).catch(() => {});
+    // 페이지에 content script 가 없으면(켜지 않은 사이트 · 확장을 다시 불러온 뒤의 옛 탭) 받는 것이 없다
+    void toTab({ t: 'select', id: c.id }).catch((e: Error) => warn('카드 — 페이지에서 Comment 를 열지 못함', c.id, tab?.id ?? null, tab?.url ?? '', e));
   };
   draggableCard(cardEl, c.id);
   if (isFolded) {
@@ -459,32 +585,12 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
     cardEl.append(rs);
   }
   if (replying === c.id) {
-    const box = el('div', 'reply-in');
-    const ta = el('textarea', 'field');
-    ta.rows = 2;
-    ta.placeholder = c.jira ? `답글 — Jira ${c.jira.key} 에 댓글로도` : '답글';
-    const bar = el('div', 'acts');
-    const no = el('button', 'btn small', '취소');
-    no.type = 'button';
-    const ok = el('button', 'btn small primary', '답글');
-    ok.type = 'button';
-    bar.append(el('span', 'grow'), no, ok);
-    box.append(ta, bar);
-    cardEl.append(box);
-    no.onclick = () => ((replying = null), void render());
-    const post = async () => {
-      if (!ta.value.trim()) return ta.focus();
-      await send({ t: 'reply', id: c.id, body: ta.value, author: s.sig });
-      replying = null;
-      await render();
-    };
-    ok.onclick = post;
-    ta.onkeydown = (e) => {
-      e.stopPropagation();
-      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void post();
-      if (e.key === 'Escape') no.click();
-    };
-    queueMicrotask(() => ta.focus());
+    // 쓰는 중인 답글 칸 — 앞서 그린 것을 그대로 (카드는 새로 그려도 친 글 · 커서는 남는다)
+    const k = `reply:${c.id}`;
+    const fresh = !live.has(k) || !liveOk(k);
+    const rb = keepLive(k, () => replyBox(c));
+    cardEl.append(rb);
+    if (fresh) focusAfterSwap(rb.querySelector('textarea'));
   }
   const acts = el('div', 'acts');
   const edit = iconButton('btn ico edit-ico', '편집', PENCIL);
@@ -512,9 +618,51 @@ async function card(c: ExtComment, n: number, groups: Group[], my: number): Prom
   };
   del.onclick = async () => {
     if (!confirm(`#${n} ${c.title ?? ''} 지우기`)) return;
-    await send({ t: 'remove', id: c.id });
+    const r = await call({ t: 'remove', id: c.id }, 'Comment 지우기');
+    if ('error' in r) say(`지우지 못했습니다 — ${r.error}`, true);
   };
   return cardEl;
+}
+
+/** 답글 칸 — 한 번에 하나만 보낸다(두 번 눌러도 · Ctrl+Enter 연타도 한 번). 보내지 못하면 칸 · 글을 그대로 */
+function replyBox(c: ExtComment): HTMLElement {
+  const box = el('div', 'reply-in');
+  const ta = el('textarea', 'field');
+  ta.rows = 2;
+  ta.placeholder = c.jira ? `답글 — Jira ${c.jira.key} 에 댓글로도` : '답글';
+  const bar = el('div', 'acts');
+  const no = el('button', 'btn small', '취소');
+  no.type = 'button';
+  const ok = el('button', 'btn small primary', '답글');
+  ok.type = 'button';
+  bar.append(el('span', 'grow'), no, ok);
+  box.append(ta, bar);
+  no.onclick = () => ((replying = null), void render());
+  let busy = false;
+  const post = async () => {
+    if (busy) return;
+    if (!ta.value.trim()) return ta.focus();
+    busy = true;
+    ok.disabled = true;
+    const r = await call<ExtComment | null>({ t: 'reply', id: c.id, body: ta.value, author: s.sig }, '답글 달기');
+    busy = false;
+    ok.disabled = false;
+    const why = 'error' in r ? r.error : r.v ? '' : '그 Comment 가 저장소에 없습니다';
+    if (why) {
+      if (!('error' in r)) warn('답글 달기 — 그 Comment 가 저장소에 없음', c.id);
+      return say(`답글을 달지 못했습니다 — ${why}`, true);
+    }
+    ta.value = '';
+    if (replying === c.id) replying = null;
+    await render();
+  };
+  ok.onclick = post;
+  ta.onkeydown = (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void post();
+    if (e.key === 'Escape') no.click();
+  };
+  return box;
 }
 
 /* ── 카드의 아이콘 단추 · 그룹 고르기 메뉴 ─────────────────────────── */
@@ -718,7 +866,7 @@ function openGroupMenu(anchor: HTMLElement, card: string, cur: string): void {
     node.append(b);
     return b;
   };
-  const to = (group: string) => () => (group === cur ? undefined : send({ t: 'move', id: card, group: group || null }));
+  const to = (group: string) => () => (group === cur ? undefined : call({ t: 'move', id: card, group: group || null }, 'Comment 그룹 옮기기'));
   item(' none', '<span class="gm-dash">—</span><span class="gm-n">그룹 없음</span>', 0, to(''), !cur);
   for (const g of groups) {
     const b = item('', `${svg(14, FOLDER)}<span class="gm-n"></span>`, depth(g), to(g.id), g.id === cur);
@@ -729,6 +877,7 @@ function openGroupMenu(anchor: HTMLElement, card: string, cur: string): void {
   const add = item(' gm-new', '<span class="gm-plus">+</span><span class="gm-n">새 그룹</span>', 0, () => {
     moveAfter = card;
     naming = null;
+    namingSite = page;
     return render();
   });
   add.setAttribute('role', 'menuitem');
@@ -805,8 +954,9 @@ async function place(it: Item, into: string, ref?: { item: Item; after: boolean 
   layout = next;
   await setLayout(page, Object.fromEntries(next));
   if (from === into) return void (await render());
-  if (it.k === 'c') await send({ t: 'move', id: it.id, group: into || null });
-  else await send({ t: 'placeGroup', id: it.id, parent: into || null });
+  // 못 옮기면 차례만 바뀌고 다음 그리기에서 원래 담는 곳으로 돌아간다 — 원인은 남긴다
+  if (it.k === 'c') await call({ t: 'move', id: it.id, group: into || null }, '끌어 놓기 — Comment 옮기기');
+  else await call({ t: 'placeGroup', id: it.id, parent: into || null }, '끌어 놓기 — 그룹 옮기기');
 }
 function startDrag(e: DragEvent, node: HTMLElement, it: Item): void {
   drag = it;
@@ -970,7 +1120,8 @@ const recDone = (r: RecState | { error: string }) => ('error' in r ? say(`녹화
 $('rec').onclick = async () => {
   say('');
   if (displayRecording()) return recDone(await stopDisplay());
-  const r = await send<RecState | RecDisplay | { error: string }>({ t: 'rec', tabId: tab?.id, display: true });
+  const q = await call<RecState | RecDisplay>({ t: 'rec', tabId: tab?.id, display: true }, '녹화');
+  const r = 'error' in q ? q : q.v;
   if (!('display' in r)) return recDone(r);
   try {
     recDone(await startDisplay(r, tab, recDone));
@@ -981,28 +1132,35 @@ $('rec').onclick = async () => {
 
 /** 이 사이트에서 켠다 — 권한 묻기는 사용자 동작 안에서만 되므로 누른 클릭에서 await 앞에 부른다. 이미 있으면 묻지 않는다.
  *  켜기(content script 를 넣는다)는 enable() 을 부를 때만 — 살아 있는 content script 를 갈아 끼우면 거기서 방금 켠 피커가 꺼진다 */
-function enableHere(): { origin: string; tabId: number; enable: () => Promise<boolean> } | null {
+/** enable() — true: 켰다, 'denied': 사용자가 권한을 주지 않았다, 그 밖의 글: 켜지 못한 까닭 (원인은 콘솔에) */
+function enableHere(): { origin: string; tabId: number; enable: () => Promise<true | string> } | null {
   const origin = originOf(tab?.url ?? '');
   if (!isWeb(origin) || tab?.id == null) return null;
   const tabId = tab.id;
-  const asked = chrome.permissions.request({ origins: [`${origin}/*`] }).catch(() => false);
-  const enable = async () => {
-    if (!(await asked)) return false;
-    await send({ t: 'enable', origin, tabId });
-    return true;
+  const asked = chrome.permissions.request({ origins: [`${origin}/*`] }).catch((e: Error) => {
+    warn('켜기 — 사이트 권한을 묻지 못함', origin, e);
+    return e.message;
+  });
+  const enable = async (): Promise<true | string> => {
+    const got = await asked;
+    if (got === false) return 'denied';
+    if (typeof got === 'string') return got;
+    const r = await call({ t: 'enable', origin, tabId }, '켜기 — 사이트에 넣지 못함');
+    return 'error' in r ? r.error : true;
   };
   return { origin, tabId, enable };
 }
 /** 피커 켜기 — 페이지(맨 위 프레임)의 content script 에. 켠 뒤 상태를 다시 물어 정말 켜졌는지 본다 */
-const pickerOn = async (): Promise<boolean> => {
-  if (tab?.id == null) return false;
+/** 못 켰으면 그 까닭(받는 content script 가 없다 · 켰는데 상태가 꺼져 있다) */
+const pickerOn = async (): Promise<true | string> => {
+  if (tab?.id == null) return '탭이 없음';
   const id = tab.id;
   try {
     await chrome.tabs.sendMessage(id, { t: 'picker', on: true } satisfies ToContent, { frameId: 0 });
     const st = (await chrome.tabs.sendMessage(id, { t: 'state' } satisfies ToContent, { frameId: 0 })) as { picker?: boolean } | undefined;
-    return st?.picker === true;
-  } catch {
-    return false;
+    return st?.picker === true ? true : `켠 뒤 상태 ${JSON.stringify(st ?? null)}`;
+  } catch (e) {
+    return `${(e as Error).name}: ${(e as Error).message}`;
   }
 };
 $('pick').onclick = async () => {
@@ -1011,15 +1169,26 @@ $('pick').onclick = async () => {
   if (!req) return say('이 탭에서는 피커를 켤 수 없습니다', true);
   try {
     // 켠 사이트 — 페이지의 content script 가 받으면 끝 (다시 켜지 않는다)
-    if (s.sites.includes(req.origin) && (await pickerOn())) return;
+    if (s.sites.includes(req.origin)) {
+      const first = await pickerOn();
+      if (first === true) return;
+      // 확장을 다시 불러온 뒤의 옛 탭 — 고쳐 가는 길이라 실패가 아니다(기록만)
+      console.info('테라리움: 피커 — 켠 사이트인데 페이지가 받지 않아 다시 넣는다', req.origin, req.tabId, first);
+    }
     // 아직 안 켰거나 받는 것이 없다(확장을 다시 불러온 뒤의 옛 탭) — 켜서 넣은 뒤 다시
-    if (!(await req.enable())) return say('사이트 권한이 없습니다', true);
+    const on = await req.enable();
+    if (on === 'denied') return say('사이트 권한이 없습니다', true);
+    if (on !== true) return say(`피커를 켜지 못했습니다 — ${on}`, true);
+    let last: true | string = '';
     for (let i = 0; i < 10; i++) {
-      if (await pickerOn()) return;
+      last = await pickerOn();
+      if (last === true) return;
       await new Promise((ok) => setTimeout(ok, 150));
     }
+    warn('피커 — 넣은 뒤에도 켜지지 않음', req.origin, req.tabId, last);
     say('피커를 켜지 못했습니다', true);
   } catch (e) {
+    warn('피커', e);
     say(`피커를 켜지 못했습니다 — ${(e as Error).message}`, true);
   }
 };
@@ -1031,7 +1200,12 @@ let askFor = '';
 async function showAsk(origin: string, my: number): Promise<void> {
   let show = false;
   if (isWeb(origin)) {
-    const on = s.sites.includes(origin) && (await chrome.permissions.contains({ origins: [`${origin}/*`] }).catch(() => false));
+    const on =
+      s.sites.includes(origin) &&
+      (await chrome.permissions.contains({ origins: [`${origin}/*`] }).catch((e: Error) => {
+        warn('켤까요 — 사이트 권한을 확인하지 못함', origin, e);
+        return false;
+      }));
     show = !on && !(await askOff()).includes(origin);
   }
   if (my !== seq) return;
@@ -1042,7 +1216,11 @@ async function showAsk(origin: string, my: number): Promise<void> {
 $('ask-on').onclick = async () => {
   say('');
   const req = enableHere();
-  if (!req || !(await req.enable().catch(() => false))) return;
+  if (!req) return warn('켜기 — 웹 페이지 탭이 아님', tab?.url ?? '');
+  // 켜지 못하면 켤까요 줄은 그대로(다시 누를 수 있다). 권한을 주지 않은 것은 사용자가 고른 것 — 글을 띄우지 않는다
+  const on = await req.enable().catch((e: Error) => (warn('켜기', req.origin, e), e.message));
+  if (on === 'denied') return warn('켜기 — 사이트 권한을 받지 못함', req.origin);
+  if (on !== true) return say(`켜지 못했습니다 — ${on}`, true);
   await render();
 };
 $('ask-x').onclick = async () => {
@@ -1053,7 +1231,7 @@ $('ask-x').onclick = async () => {
 // 피커를 패널에서 켰으면 키보드는 아직 패널에 있다 — 여기서 친 Esc 도 페이지의 피커 · 창을 내린다
 addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || e.defaultPrevented || (e.target as Element).closest?.('.card, form, input, textarea, #memos')) return;
-  void toTab({ t: 'esc' }).catch(() => {});
+  void toTab({ t: 'esc' }).catch((e: Error) => warn('Esc — 페이지에 보내지 못함(content script 없음)', tab?.url ?? '', e));
   say('');
 });
 
@@ -1075,6 +1253,7 @@ $('fold-all').onclick = async () => {
 };
 $('g-add').onclick = () => {
   naming = null;
+  namingSite = page;
   void render();
 };
 
@@ -1101,14 +1280,26 @@ $('c-add').onclick = () => {
   cTitle.focus();
 };
 $('c-cancel').onclick = closeCompose;
+/** 보내는 중 — 두 번 눌러도(추가 연타 · Ctrl+Enter 연타) 하나만 단다 */
+let composing = false;
 cForm.onsubmit = async (e) => {
   e.preventDefault();
+  if (composing) return;
   const images = cImgs?.refs ?? [];
   if (!cTitle.value.trim() && !cBody.value.trim() && !images.length) return cBody.focus();
-  if (tab?.id == null) return;
-  const r = await send<ExtComment | { error: string } | null>({ t: 'screen', tabId: tab.id, title: cTitle.value, body: cBody.value, ...(images.length ? { images } : {}) });
-  if (r && 'error' in r) return say(`추가하지 못했습니다 — ${r.error}`, true);
-  closeCompose();
+  if (tab?.id == null) return warn('＋ Comment — 탭이 없음');
+  const submit = cForm.querySelector<HTMLButtonElement>('button[type=submit]');
+  composing = true;
+  if (submit) submit.disabled = true;
+  try {
+    const r = await call<ExtComment | null>({ t: 'screen', tabId: tab.id, title: cTitle.value, body: cBody.value, ...(images.length ? { images } : {}) }, '＋ Comment 달기');
+    // 달지 못하면 칸 · 친 글은 그대로 (다시 누를 수 있다)
+    if ('error' in r) return say(`추가하지 못했습니다 — ${r.error}`, true);
+    closeCompose();
+  } finally {
+    composing = false;
+    if (submit) submit.disabled = false;
+  }
 };
 cForm.onkeydown = (e) => {
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) cForm.requestSubmit();
@@ -1141,7 +1332,7 @@ async function fillSave(): Promise<void> {
   exAuthor.value = s.sig;
 }
 async function showSaveFile(): Promise<void> {
-  const h = page ? await handleOf(page) : null;
+  const h = page ? (await handleOf(page))?.h : null;
   $('save-file').textContent = h?.name ?? '';
   $('save-file').hidden = !h;
 }
@@ -1171,21 +1362,33 @@ savePop.onsubmit = (e) => {
 };
 $('save-as').onclick = () => void saveLink(true);
 // Ctrl+S 저장 · Ctrl+Shift+S 다른 이름으로 (프로그램과 같다) — 패널 어디서든
-addEventListener('keydown', (e) => {
-  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase() !== 's') return;
-  e.preventDefault();
-  if (!saveBtn.disabled) void saveLink(e.shiftKey);
-});
+// 한글 입력 중이면 e.key 가 'ㄴ' — 자판 자리(e.code)로도 본다. 누르고 있어 반복되는 것은 한 번만.
+// 잡는 단계에서 — 답글 · 그룹 이름 칸처럼 키를 위로 올리지 않는 칸에서도 크롬의 "페이지 저장" 창 대신 이것
+addEventListener(
+  'keydown',
+  (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || (e.code !== 'KeyS' && e.key.toLowerCase() !== 's')) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    if (!saveBtn.disabled) void saveLink(e.shiftKey);
+  },
+  true,
+);
 
 // Ctrl+Z 되돌리기 — 지운 Comment · 바꾼 완료 (undo-key.ts)
 initUndo({ send, say, site: () => page });
 
-/** 저장한 파일 — 사이트 열쇠, 없으면 지금 링크로 예전에 고른 것 */
-const handleOf = async (site: string): Promise<FileHandle | null> => (await getHandle(site)) ?? (here ? await getHandle(here) : null);
+/** 저장한 파일 — 사이트 열쇠, 없으면 지금 링크로 예전에 고른 것. key = 그 핸들을 둔 열쇠(쓰다 실패하면 그 열쇠를 잊는다) */
+const handleOf = async (site: string): Promise<{ h: FileHandle; key: string } | null> => {
+  const a = await getHandle(site);
+  if (a) return { h: a, key: site };
+  const b = here && here !== site ? await getHandle(here) : null;
+  return b ? { h: b, key: here } : null;
+};
 
-function download(html: string, file: string): void {
+function download(data: Blob, file: string): void {
   const a = el('a');
-  a.href = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+  a.href = URL.createObjectURL(data);
   a.download = file;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
@@ -1193,58 +1396,71 @@ function download(html: string, file: string): void {
 
 async function saveLink(saveAs: boolean): Promise<void> {
   const url = tab?.url ?? '';
-  if (!isWeb(url) || saving) return;
-  await fillSave();
-  const version = versionOr(exVer.value);
-  const author = exAuthor.value.trim();
-  const link = page;
-  const title = $('l-title').textContent || shortUrl(link);
+  if (!isWeb(url)) return;
+  // 한 번에 하나 — 막는 표시는 기다리기 전에 (연타 · 키 반복이 두 저장을 시작하지 않게)
+  if (saving) return warn('저장 — 앞의 저장이 아직 끝나지 않아 이번 누름은 건너뜀', page);
   saving = true;
   try {
+    // 누른 순간의 사이트 · 그룹 · Comment · 메모 — 고르기 창을 띄운 동안 탭을 바꿔도 이 사이트의 것을 저장한다.
+    // 메모는 모아 둔 본문(500ms)을 먼저 저장소에 넣고 읽는다
+    const link = page;
+    const title = $('l-title').textContent || shortUrl(link);
+    const groups = groupsInOrder().map((g) => ({ id: g.id, name: g.name, ...(g.parent ? { parent: g.parent } : {}) }));
+    const inputs = Promise.all([
+      commentsOfSite(link),
+      flushMemos()
+        .catch((e: Error) => warn('저장 — 메모 본문을 먼저 넣지 못함(저장소에 있는 것으로)', link, e))
+        .then(() => memosOf(link)),
+    ]);
+    inputs.catch((e: Error) => warn('저장 — Comment · 메모를 읽지 못함', link, e));
+    await fillSave();
+    const version = versionOr(exVer.value);
+    const author = exAuthor.value.trim();
     // 파일은 먼저 고른다 — 누른 순간이 지나면(문서를 묶는 동안) 크롬이 고르기 창을 막는다
     const pick = picker();
     let h: FileHandle | null = null;
+    let hKey = link;
     let fail = '';
     if (pick) {
       try {
-        h = saveAs ? null : await handleOf(link);
-        if (h && !(await writable(h))) h = null;
-        if (!h) {
+        const kept = saveAs ? null : await handleOf(link);
+        if (kept && (await writable(kept.h))) {
+          h = kept.h;
+          hKey = kept.key;
+        } else {
+          if (kept) warn('저장 — 기억한 파일에 쓰기 권한이 없어 다시 묻는다', kept.key, kept.h.name);
           h = await pickFile(pick, fileNameFor({ title, page: link, version }));
+          hKey = link;
           await setHandle(link, h);
         }
       } catch (err) {
         if ((err as Error).name === 'AbortError') return; // 고르기를 닫았다 — 조용히
+        warn('저장 — 파일을 고르지 못함, 내려받기로', link, err);
         fail = (err as Error).message;
         h = null;
       }
     }
-    const r = await exportLink({
-      page: link,
-      url,
-      title,
-      comments: await commentsOfSite(link),
-      groups: groupsInOrder().map((g) => ({ id: g.id, name: g.name, ...(g.parent ? { parent: g.parent } : {}) })),
-      memos: (await memosOf(link)).map((m) => ({ title: m.title, body: m.body })),
-      version,
-      ...(author ? { author } : {}),
-    });
-    const size = `Comment ${r.comments} · ${(r.html.length / 1048576).toFixed(1)}MB`;
+    const [comments, memos] = await inputs;
+    const r = await exportLink({ page: link, url, title, comments, groups, memos: memos.map((m) => ({ title: m.title, body: m.body })), version, ...(author ? { author } : {}) });
+    const size = `Comment ${r.comments} · ${(r.blob.size / 1048576).toFixed(1)}MB`;
     let saved = '';
     if (h) {
       try {
-        await writeFile(h, r.html);
+        await writeFile(h, r.blob);
         saved = h.name;
       } catch (err) {
+        warn('저장 — 파일에 쓰지 못함, 내려받기로 · 그 파일은 잊는다', hKey, h.name, `${r.blob.size}B`, err);
         fail = (err as Error).message;
-        await forgetHandle(link);
+        await forgetHandle(hKey);
+        if (hKey !== link) await forgetHandle(link);
       }
     }
-    if (!saved) download(r.html, r.file);
-    await recordVersion(link, version);
+    if (!saved) download(r.blob, r.file);
+    // 여기부터는 파일이 이미 저장됐다 — 실패해도 저장 실패가 아니다(원인만 남긴다)
+    await recordVersion(link, version).catch((e: Error) => warn('저장 — 버전을 기억하지 못함', link, version, e));
     if (author !== s.sig) {
-      await send({ t: 'setSig', sig: author });
-      s.sig = author;
+      const q = await call({ t: 'setSig', sig: author }, '저장 — 작성자를 기억하지 못함');
+      if (!('error' in q)) s.sig = author;
     }
     exVer.value = version;
     closeSave();
@@ -1252,6 +1468,7 @@ async function saveLink(saveAs: boolean): Promise<void> {
     else if (fail) say(`파일에 쓰지 못했습니다 — ${fail}\n내려받음 — ${r.file} · ${size}`, true);
     else say(`내려받음 — ${r.file} · ${size}`);
   } catch (err) {
+    warn('저장', page, err);
     say(`저장하지 못했습니다 — ${(err as Error).message}`, true);
   } finally {
     saving = false;
@@ -1296,5 +1513,5 @@ chrome.storage.onChanged.addListener((ch, area) => {
 /* ── Jira — 설정 창 · 보내기 · 동기화 (jira-ui.ts) ─────────────────── */
 initJira({ send, say, render, site: () => page, groups: groupsHere, comments: () => (page ? commentsOfSite(page) : Promise.resolve([])) });
 
-void send<RecState>({ t: 'recState' }).then(showRec);
+void call<RecState>({ t: 'recState' }, '녹화 상태 읽기').then((r) => 'error' in r || showRec(r.v));
 void render();

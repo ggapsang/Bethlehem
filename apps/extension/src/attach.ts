@@ -80,7 +80,8 @@ export async function srcOf(sha: string): Promise<string | null> {
   try {
     if (inExtension()) {
       const b = await getBlob(sha);
-      if (b) u = URL.createObjectURL(b.data);
+      if (b?.data instanceof Blob) u = URL.createObjectURL(b.data);
+      else if (b) console.warn('테라리움: 그림 — 저장된 값이 Blob 이 아님', sha, typeof b.data);
     } else {
       // service worker 가 처리 중 예외를 만나면 { error } 로 답한다 — 주소(글자)만 받는다. 실패한 것은 담아 두지 않아 다음에 다시 묻는다
       const r: unknown = await chrome.runtime.sendMessage({ t: 'blob', sha }).catch((e: Error) => ({ error: e?.message ?? String(e) }));

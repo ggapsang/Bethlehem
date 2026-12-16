@@ -1,7 +1,7 @@
 /* Manna HTML 파일 읽기·쓰기 — docs/ARCHITECTURE.md §3.1
  * 정규식만 쓰므로 DOMParser 가 없는 Node 에서도 돈다.
  */
-import type { BlobStore, EncodedBlob, MannaDoc } from './types';
+import type { BlobEnc, BlobStore, EncodedBlob, MannaDoc } from './types';
 import { aiGuide } from './ai-guide';
 import { FORMAT } from './types';
 
@@ -51,8 +51,16 @@ export function referencedShas(doc: MannaDoc): Set<string> {
   return used;
 }
 
-export function serializeManna(doc: MannaDoc, blobs: BlobStore, runtime: Runtime): string {
-  const parts: string[] = [
+/** 문서에 넣을 블롭 — data 는 한 덩어리 글, 또는 이어 붙일 조각들(큰 영상: 한 글로 만들면 V8 글자 수 한계를 넘는다).
+ *  조각은 글이거나 브라우저의 Blob 처럼 그대로 이어 붙일 수 있는 것 */
+export interface BlobParts<P = string> {
+  enc: BlobEnc;
+  data: string | readonly P[];
+}
+
+/** 문서를 조각들로 — 이어 붙이면(join('') · new Blob(조각들)) .terr.html 한 장. 큰 문서는 한 글로 만들지 않고 이것을 그대로 파일 · Blob 에 쓴다 */
+export function serializeMannaParts<P = string>(doc: MannaDoc, blobs: ReadonlyMap<string, BlobParts<P>>, runtime: Runtime): (string | P)[] {
+  const lines: (string | readonly (string | P)[])[] = [
     '<!doctype html>',
     // 맨 앞 — AI · 도구가 읽는 법 (화면에는 보이지 않는다)
     aiGuide(doc),
@@ -67,9 +75,10 @@ export function serializeManna(doc: MannaDoc, blobs: BlobStore, runtime: Runtime
   for (const sha of referencedShas(doc)) {
     const b = blobs.get(sha);
     if (!b) throw new Error(`블롭이 없습니다: ${sha}`);
-    parts.push(`<script type="application/octet-stream" id="manna-blob-${sha}" data-enc="${b.enc}">${b.data}${END_SCRIPT}`);
+    const open = `<script type="application/octet-stream" id="manna-blob-${sha}" data-enc="${b.enc}">`;
+    lines.push(typeof b.data === 'string' ? `${open}${b.data}${END_SCRIPT}` : [open, ...b.data, END_SCRIPT]);
   }
-  parts.push(
+  lines.push(
     `<style id="manna-style">${runtime.css.replace(/<\/(style)/gi, '<\\/$1')}${END_STYLE}`,
     '</head>',
     '<body>',
@@ -79,7 +88,17 @@ export function serializeManna(doc: MannaDoc, blobs: BlobStore, runtime: Runtime
     '</html>',
     '',
   );
-  return parts.join('\n');
+  const out: (string | P)[] = [];
+  lines.forEach((l, i) => {
+    if (i) out.push('\n');
+    if (typeof l === 'string') out.push(l);
+    else out.push(...l);
+  });
+  return out;
+}
+
+export function serializeManna(doc: MannaDoc, blobs: BlobStore, runtime: Runtime): string {
+  return serializeMannaParts(doc, blobs, runtime).join('');
 }
 
 const DOC_RE = /<script type="application\/json" id="manna-doc">([\s\S]*?)<\/script>/;
