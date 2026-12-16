@@ -9,7 +9,9 @@
  * 쓰기에는 늘 X-Atlassian-Token: no-check. 확장 출처(Origin: chrome-extension://…) 때문에 "XSRF check failed" 로 막히면
  * 그 Jira 호스트 · 탭 밖(service worker) 요청만 Origin 을 Jira 자신으로 바꾸는 세션 규칙(declarativeNetRequest)을 걸고 한 번 더.
  *
- * 실패는 Comment 를 막지 않는다 — 고친 것 · 완료 · 답글은 표시를 남겨 다음 동기화 때 다시 넣는다. 막힌 이유는 패널에 한 줄(jiraErr). */
+ * 실패는 Comment 를 막지 않는다 — 고친 것 · 완료 · 답글은 표시를 남겨 다음 동기화 때 다시 넣는다.
+ * 한 Comment 의 실패(이슈가 지워짐 · 전환 없음 · 받지 않는 첨부 · 답글 …)는 console.warn('테라리움: …') 에 남기고 그것만 건너뛴다 —
+ * 다시 해도 같은 실패(4xx)는 표시를 지워 다시 넣지 않는다. 패널의 한 줄(jiraErr)은 사용자가 할 일이 있을 때(로그인 · 권한 · 연결)만. */
 import type { Reply } from '@core';
 import { allComments, commentsOfSite, getBlob, getComment, putComment } from './db';
 import { isRef, groupPath, jiraBase, jiraStore, jiraTokens, mapReady, originOf, setJiraStore, settings, subtree, type ExtComment, type ExtJira, type Group, type JiraErr, type JiraGroupIssue, type JiraMap } from './shared';
@@ -17,18 +19,70 @@ import { isRef, groupPath, jiraBase, jiraStore, jiraTokens, mapReady, originOf, 
 type Deploy = 'Cloud' | 'Server';
 
 export class JiraError extends Error {
+  /** 전환을 찾을 때 본 Jira 상태 분류 (완료를 넣지 못했을 때 doneHold 로) */
+  cat?: string;
   constructor(
     message: string,
     public status = 0,
     /** 로그인이 필요하다 — 패널이 "Jira Login" 을 보인다 */
     public login = false,
+    /** site — 이 Jira 전체가 막혔다(권한 · 연결 · XSRF): 동기화를 멈추고 한 줄. perm — 다시 해도 같다(전환 없음 …) */
+    public kind: '' | 'site' | 'perm' = '',
   ) {
     super(message);
   }
 }
 
+/** 실패를 남긴다 — 화면에 띄우지 않는 것도 여기에는 꼭 (원인 · 값) */
+const warn = (what: string, ...v: unknown[]) => console.warn(`테라리움: ${what}`, ...v);
+/** 오류 → 한 줄 (console 에서 객체가 접혀 보이지 않게) */
+const why = (e: unknown) => (e instanceof JiraError ? `${e.message}${e.status ? ` [HTTP ${e.status}]` : ''}` : e instanceof Error ? `${e.name}: ${e.message}` : String(e));
+/** 이 Jira 전체가 막힌 것 — 한 Comment 를 건너뛸 일이 아니다 (로그인 · 권한 · 연결 · XSRF · 너무 많은 요청) */
+const siteWide = (e: unknown) => e instanceof JiraError && (e.login || e.kind === 'site' || e.status === 429);
+/** 다시 넣어도 같은 결과 — 표시를 지워 다시 넣지 않는다 (404 는 따로: 이슈가 지워졌는지 로그인부터 본다) */
+const permanent = (e: unknown) => e instanceof JiraError && !e.login && e.kind !== 'site' && (e.kind === 'perm' || (e.status >= 400 && e.status < 500 && e.status !== 404 && e.status !== 408 && e.status !== 429));
+/** 첨부를 몇 번까지 다시 올리나 */
+const TRIES = 3;
+
 /** 바뀐 Comment 를 알린다 — background 가 패널 · 탭에 방송한다 */
 export const hooks = { changed: (_page: string) => {} };
+/** 동기화하는 동안은 모았다가 끝에 페이지마다 한 번 (Comment 마다 패널을 다시 그리지 않게) */
+let quiet = 0;
+const quietPages = new Set<string>();
+function changed(page: string): void {
+  if (quiet) quietPages.add(page);
+  else hooks.changed(page);
+}
+async function quietly<T>(fn: () => Promise<T>): Promise<T> {
+  quiet++;
+  try {
+    return await fn();
+  } finally {
+    if (!--quiet) {
+      const pages = [...quietPages];
+      quietPages.clear();
+      for (const p of pages) hooks.changed(p);
+    }
+  }
+}
+
+/** Comment 마다 하나씩 — 보내기 · 고침 · 답글 · 완료 · 동기화가 같은 Comment 를 겹쳐 넣지 않게 (같은 첨부 · 댓글이 두 번 가지 않게) */
+const locks = new Map<string, Promise<void>>();
+function locked<T>(id: string, fn: () => Promise<T>): Promise<T> {
+  const run = (locks.get(id) ?? Promise.resolve()).then(fn);
+  // 다음 차례는 앞의 것이 끝나기만 기다린다 — 앞의 것의 실패는 그것을 부른 곳(run)이 받는다
+  const tail = run.then(
+    () => {},
+    () => {},
+  );
+  locks.set(id, tail);
+  void tail.then(() => {
+    if (locks.get(id) === tail) locks.delete(id);
+  });
+  return run;
+}
+/** 완료를 Jira 에 넣은 때 — 그 전에 시작한 동기화의 찾기 결과로 덮지 않게 */
+const pushedAt = new Map<string, number>();
 
 const enc = encodeURIComponent;
 const api = (d: Deploy) => `/rest/api/${d === 'Cloud' ? '3' : '2'}`;
@@ -50,9 +104,14 @@ const b64 = (s: string) => {
 const viaToken = new Set<string>();
 
 async function needPermission(base: string): Promise<void> {
-  const ok = await chrome.permissions.contains({ origins: [`${originOfBase(base)}/*`] }).catch(() => false);
-  if (!ok) throw new JiraError('이 Jira 주소에 접근 권한이 없습니다 — 설정에서 연결 확인을 누릅니다');
+  const ok = await chrome.permissions.contains({ origins: [`${originOfBase(base)}/*`] }).catch((e: unknown) => {
+    warn('Jira 주소 권한을 확인하지 못했다 — 없는 것으로 본다', base, why(e));
+    return false;
+  });
+  if (!ok) throw new JiraError('이 Jira 주소에 접근 권한이 없습니다 — 설정에서 연결 확인을 누릅니다', 0, false, 'site');
 }
+/** 로그인 대신 웹 페이지(SSO 프록시의 로그인 화면 …)가 200 으로 왔다 */
+const isPage = (r: Response) => r.ok && /text\/html/i.test(r.headers.get('content-type') ?? '');
 
 /** 확장 출처 때문에 XSRF 로 막혔을 때 — 그 Jira 호스트로 가는, 탭 밖(service worker) 요청만 Origin 을 Jira 자신으로 */
 async function fixOrigin(base: string): Promise<void> {
@@ -85,20 +144,40 @@ async function call(base: string, path: string, init: Init = {}): Promise<Respon
     if (token && tok) headers.Authorization = tok.email ? `Basic ${b64(`${tok.email}:${tok.token}`)}` : `Bearer ${tok.token}`;
     const body = init.form ?? (init.json !== undefined ? JSON.stringify(init.json) : undefined);
     return fetch(base + path, { method, headers, body, credentials: token ? 'omit' : 'include', cache: 'no-store' }).catch((e: Error) => {
-      throw new JiraError(`Jira 에 연결하지 못했습니다 — ${e.message}`);
+      warn('Jira 요청이 닿지 않았다', method, base + path, why(e));
+      throw new JiraError(`Jira 에 연결하지 못했습니다 — ${e.message}`, 0, false, 'site');
     });
   };
   let token = !!tok && viaToken.has(base);
   let r = await go(token);
-  if (r.status === 401 && !token && tok?.token) {
+  if ((r.status === 401 || isPage(r)) && !token && tok?.token) {
     token = true;
     r = await go(true);
   }
-  const xsrf = async (x: Response) => x.status === 403 && method !== 'GET' && /XSRF/i.test(await x.clone().text().catch(() => ''));
+  const xsrf = async (x: Response) =>
+    x.status === 403 &&
+    method !== 'GET' &&
+    /XSRF/i.test(
+      await x
+        .clone()
+        .text()
+        .catch((e: unknown) => {
+          warn('403 응답 본문을 읽지 못했다 — XSRF 가 아닌 것으로 본다', method, base + path, why(e));
+          return '';
+        }),
+    );
   if (await xsrf(r)) {
     await fixOrigin(base);
     r = await go(token);
-    if (await xsrf(r)) throw new JiraError('Jira 가 확장에서 온 요청을 막았습니다 (XSRF) — 설정에서 개인 API 토큰을 넣습니다', 403);
+    if (await xsrf(r)) {
+      warn('Origin 을 고쳐도 XSRF 로 막혔다', method, base + path);
+      throw new JiraError('Jira 가 확장에서 온 요청을 막았습니다 (XSRF) — 설정에서 개인 API 토큰을 넣습니다', 403, false, 'site');
+    }
+  }
+  // SSO 프록시 — 세션이 끝나면 REST 대신 로그인 화면(HTML)을 200 으로 준다
+  if (isPage(r)) {
+    warn('Jira REST 가 JSON 대신 웹 페이지를 돌려줬다 — 로그인이 필요한 것으로 본다', method, base + path, `→ ${r.url}`, r.headers.get('content-type'));
+    throw new JiraError('로그인 필요', 401, true);
   }
   if (token && r.ok) viaToken.add(base);
   return r;
@@ -121,7 +200,12 @@ async function fail(r: Response, what: string): Promise<never> {
 }
 async function json<T>(r: Response, what: string): Promise<T> {
   if (!r.ok) await fail(r, what);
-  return (await r.json()) as T;
+  try {
+    return (await r.json()) as T;
+  } catch (e) {
+    warn(`${what} — Jira 응답이 JSON 이 아니다`, r.url, r.status, r.headers.get('content-type'), why(e));
+    throw new JiraError(`${what} — Jira 응답을 읽지 못했습니다`, r.status);
+  }
 }
 
 async function deployOf(base: string): Promise<Deploy> {
@@ -129,11 +213,13 @@ async function deployOf(base: string): Promise<Deploy> {
   if (st.deploy[base]) return st.deploy[base];
   const r = await call(base, '/rest/api/2/serverInfo');
   if (!r.ok) {
-    if (r.status === 404) throw new JiraError('이 주소에 Jira 가 없습니다 (serverInfo 없음)', 404);
+    if (r.status === 404) throw new JiraError('이 주소에 Jira 가 없습니다 (serverInfo 없음)', 404, false, 'site');
     // 익명으로 serverInfo 를 막은 곳 — 호스트로 짐작하고 기억하지 않는다
-    return /\.atlassian\.net$/i.test(new URL(base).hostname) ? 'Cloud' : 'Server';
+    const guess: Deploy = /\.atlassian\.net$/i.test(new URL(base).hostname) ? 'Cloud' : 'Server';
+    warn('serverInfo 를 읽지 못해 Jira 종류를 호스트로 짐작한다 (기억하지 않는다)', base, r.status, guess);
+    return guess;
   }
-  const d: Deploy = ((await r.json()) as { deploymentType?: string }).deploymentType === 'Cloud' ? 'Cloud' : 'Server';
+  const d: Deploy = (await json<{ deploymentType?: string }>(r, 'serverInfo')).deploymentType === 'Cloud' ? 'Cloud' : 'Server';
   const now = await jiraStore();
   await setJiraStore({ deploy: { ...now.deploy, [base]: d } });
   return d;
@@ -195,7 +281,7 @@ export async function meta(base0: string, project: string, type?: string): Promi
   let raw: RawType[];
   const r = await call(base, `${api(d)}/issue/createmeta/${key}/issuetypes?maxResults=100`);
   if (r.ok) {
-    const j = (await r.json()) as { issueTypes?: RawType[]; values?: RawType[] };
+    const j = await json<{ issueTypes?: RawType[]; values?: RawType[] }>(r, `프로젝트 ${project} 의 이슈 유형`);
     raw = j.issueTypes ?? j.values ?? [];
   } else if (r.status === 404 || r.status === 405) {
     // 예전 Jira — 프로젝트에 딸린 유형으로
@@ -207,10 +293,12 @@ export async function meta(base0: string, project: string, type?: string): Promi
   if (pick) {
     const f = await call(base, `${api(d)}/issue/createmeta/${key}/issuetypes/${enc(pick)}?maxResults=200`);
     if (f.ok) {
-      const j = (await f.json()) as { fields?: { fieldId?: string; key?: string }[]; values?: { fieldId?: string; key?: string }[] };
+      const j = await json<{ fields?: { fieldId?: string; key?: string }[]; values?: { fieldId?: string; key?: string }[] }>(f, `이슈 유형 ${pick} 의 칸`);
       const list = j.fields ?? j.values ?? [];
       hasLabels = list.some((x) => (x.fieldId ?? x.key) === 'labels');
-    }
+    } else if (f.status === 401) await fail(f, `이슈 유형 ${pick} 의 칸`);
+    // 모르면 라벨을 넣어 보내 보고, Jira 가 받지 않으면 그때 라벨 없이 (createIssue)
+    else warn('라벨 칸이 있는지 모른다 — createmeta 를 읽지 못했다', base, project, pick, f.status);
   }
   return { types, hasLabels, d };
 }
@@ -299,7 +387,14 @@ async function boxedShot(shot: NonNullable<ExtComment['shot']>): Promise<Blob | 
   const b = await getBlob(shot.sha);
   if (!b) return null;
   if (!shot.box) return b.data;
-  const bmp = await createImageBitmap(b.data);
+  let bmp: ImageBitmap;
+  try {
+    bmp = await createImageBitmap(b.data);
+  } catch (e) {
+    // 깨진 그림 — 상자 없이 받은 그대로 올린다
+    warn('화면 캡처를 그림으로 읽지 못했다 — 고른 영역 상자 없이 그대로 올린다', shot.sha, b.type, b.data?.size, why(e));
+    return b.data;
+  }
   const cv = new OffscreenCanvas(bmp.width, bmp.height);
   const g = cv.getContext('2d')!;
   g.drawImage(bmp, 0, 0);
@@ -322,41 +417,111 @@ async function boxedShot(shot: NonNullable<ExtComment['shot']>): Promise<Blob | 
   return cv.convertToBlob({ type: 'image/png' });
 }
 const extOf = (type: string) => (type.split('/')[1] ?? 'bin').replace('jpeg', 'jpg').replace(/[^a-z0-9]/g, '') || 'bin';
-/** 올릴 것 — 아직 올리지 않은 것만 (skip 의 sha 는 뺀다) */
-async function attachments(c: ExtComment, skip: Set<string>): Promise<Att[]> {
-  const out: Att[] = [];
-  if (c.shot && !skip.has(`shot:${c.shot.sha}`)) {
-    const blob = await boxedShot(c.shot);
-    if (blob) out.push({ sha: `shot:${c.shot.sha}`, name: blob.type === 'image/png' ? '화면캡처.png' : `화면캡처.${extOf(blob.type)}`, blob });
-  }
+/** 올릴 것 — 아직 올리지 않은 것만 (skip 의 sha 는 뺀다). 하나가 깨지거나 읽히지 않아도 나머지는 올린다.
+ *  missing — 저장소에 없는 파일 (다시 찾지 않게 부른 곳이 기억한다) */
+async function attachments(c: ExtComment, skip: Set<string>): Promise<{ list: Att[]; missing: string[] }> {
+  const list: Att[] = [];
+  const missing: string[] = [];
+  const add = async (sha: string, kind: string, make: () => Promise<Att | null>) => {
+    if (skip.has(sha)) return;
+    try {
+      const a = await make();
+      if (a) list.push(a);
+      else {
+        missing.push(sha);
+        warn('첨부할 파일이 저장소에 없다 — 빼고 올린다', c.id, kind, sha);
+      }
+    } catch (e) {
+      // 저장소를 읽다 막힘 — 이번만 빼고 다음에 다시
+      warn('첨부할 파일을 읽지 못했다 — 이번에는 빼고 올린다', c.id, kind, sha, why(e));
+    }
+  };
+  // 자리만 있고 파일이 없는 것({ error } — 찍기 · 녹화 실패)은 첨부가 아니다
+  const shot = c.shot;
+  if (isRef(shot))
+    await add(`shot:${shot.sha}`, '화면 캡처', async () => {
+      const blob = await boxedShot(shot);
+      return blob ? { sha: `shot:${shot.sha}`, name: blob.type === 'image/png' ? '화면캡처.png' : `화면캡처.${extOf(blob.type)}`, blob } : null;
+    });
   for (const [i, clip] of (c.clips ?? []).entries()) {
-    if (skip.has(clip.sha)) continue;
-    const b = await getBlob(clip.sha);
-    if (b) out.push({ sha: clip.sha, name: `녹화-${i + 1}.${extOf(clip.type)}`, blob: b.data });
+    if (!isRef(clip)) continue;
+    await add(clip.sha, '녹화', async () => {
+      const b = await getBlob(clip.sha);
+      return b ? { sha: clip.sha, name: `녹화-${i + 1}.${extOf(clip.type)}`, blob: b.data } : null;
+    });
   }
   for (const [i, img] of (c.images ?? []).entries()) {
-    if (skip.has(img.sha)) continue;
-    const b = await getBlob(img.sha);
-    if (b) out.push({ sha: img.sha, name: img.name?.trim() || `그림-${i + 1}.${extOf(img.type)}`, blob: b.data });
+    if (!isRef(img)) continue;
+    await add(img.sha, '그림', async () => {
+      const b = await getBlob(img.sha);
+      return b ? { sha: img.sha, name: img.name?.trim() || `그림-${i + 1}.${extOf(img.type)}`, blob: b.data } : null;
+    });
   }
-  return out;
+  return { list, missing };
 }
-/** 하나씩 올린다 — 어느 것이 막혔는지 알게. 너무 크면(413) 그 이름을 돌려주고 이슈는 그대로 둔다 */
-async function upload(base: string, d: Deploy, key: string, list: Att[]): Promise<{ done: string[]; big: string[]; failed: string[] }> {
-  const res = { done: [] as string[], big: [] as string[], failed: [] as string[] };
+interface Uploaded {
+  /** 올린 것 */
+  done: string[];
+  /** 너무 커서(413) 받지 않은 것 */
+  big: string[];
+  /** 올리지 못한 것 → 다시 해도 같은가(4xx) */
+  bad: Record<string, boolean>;
+  /** 사람이 읽는 이름 (너무 큼 · HTTP …) */
+  failed: string[];
+  /** 중간에 멈춘 이유(로그인 · 연결 · 이슈 없음 …) — 그 전까지 올린 것은 done 에 있다 */
+  err?: unknown;
+}
+/** 하나씩 올린다 — 어느 것이 막혔는지 알게. 중간에 막혀도 그때까지 올린 것을 돌려준다(던지지 않는다) */
+async function upload(base: string, d: Deploy, key: string, list: Att[]): Promise<Uploaded> {
+  const res: Uploaded = { done: [], big: [], bad: {}, failed: [] };
   for (const a of list) {
-    const form = new FormData();
-    form.append('file', a.blob, a.name);
-    const r = await call(base, `${api(d)}/issue/${enc(key)}/attachments`, { method: 'POST', form });
+    let form: FormData;
+    try {
+      form = new FormData();
+      form.append('file', a.blob, a.name);
+    } catch (e) {
+      warn('첨부를 만들지 못했다 — 다시 올리지 않는다', key, a.name, a.sha, why(e));
+      res.bad[a.sha] = true;
+      res.failed.push(`${a.name} (파일 오류)`);
+      continue;
+    }
+    let r: Response;
+    try {
+      r = await call(base, `${api(d)}/issue/${enc(key)}/attachments`, { method: 'POST', form });
+    } catch (e) {
+      res.err = e;
+      break;
+    }
     if (r.ok) res.done.push(a.sha);
     else if (r.status === 413) {
       res.big.push(a.sha);
       res.failed.push(`${a.name} (너무 큼)`);
-    } else if (r.status === 401) await fail(r, '첨부');
-    else res.failed.push(`${a.name} (HTTP ${r.status})`);
+      warn('첨부가 너무 커서 Jira 가 받지 않는다 — 다시 올리지 않는다', key, a.name, a.blob.size);
+    } else if (r.status === 401 || r.status === 404 || r.status === 429) {
+      // 로그인 · 이슈 없음 · 너무 많은 요청 — 이 파일 탓이 아니다. 멈추고 부른 곳이 가린다
+      res.err = await fail(r, '첨부').catch((e: unknown) => e);
+      break;
+    } else {
+      const perm = r.status >= 400 && r.status < 500;
+      res.bad[a.sha] = perm;
+      res.failed.push(`${a.name} (HTTP ${r.status})`);
+      warn(`첨부를 Jira 가 받지 않았다 — ${perm ? '다시 올리지 않는다' : `다음 동기화 때 다시 (${TRIES}번까지)`}`, key, a.name, a.sha, r.status);
+    }
   }
+  if (res.err) warn('첨부 올리기가 중간에 멈췄다 — 올린 것은 기억하고 나머지는 다음에', key, `올림 ${res.done.length}/${list.length}`, why(res.err));
   return res;
 }
+/** 올린 결과를 Comment 에 — 올린 것 · 너무 큰 것 · 실패 횟수 (missing 은 저장소에 없는 파일) */
+const recordUpload = (j: ExtJira, up: Pick<Uploaded, 'done' | 'big' | 'bad'>, missing: string[] = []): ExtJira => {
+  const fails = { ...(j.attFail ?? {}) };
+  for (const s of up.done) delete fails[s];
+  for (const [s, perm] of Object.entries(up.bad)) fails[s] = perm ? TRIES : Math.min(TRIES, (fails[s] ?? 0) + 1);
+  for (const s of missing) fails[s] = TRIES;
+  const att = [...new Set([...(j.att ?? []), ...up.done])];
+  const big = [...new Set([...(j.big ?? []), ...up.big])];
+  const { attFail: _f, big: _b, ...rest } = j;
+  return { ...rest, att, ...(big.length ? { big } : {}), ...(Object.keys(fails).length ? { attFail: fails } : {}) };
+};
 
 /* ── Comment 고치기 — 다른 곳(패널 · 페이지)이 그 사이에 고쳤을 수 있으니 늘 다시 읽는다 ── */
 async function patch(id: string, fn: (c: ExtComment) => ExtComment | null): Promise<ExtComment | null> {
@@ -365,7 +530,7 @@ async function patch(id: string, fn: (c: ExtComment) => ExtComment | null): Prom
   const next = fn(c);
   if (!next) return c;
   await putComment(next);
-  hooks.changed(next.page);
+  changed(next.page);
   return next;
 }
 const patchJira = (id: string, fn: (j: ExtJira) => ExtJira) => patch(id, (c) => (c.jira ? { ...c, jira: fn({ ...c.jira }) } : null));
@@ -381,6 +546,49 @@ export async function setErr(site: string, e: unknown, base?: string): Promise<v
     all[site] = { text: `Jira 동기화 실패 — ${(e as Error).message}`, ...(je?.login && base ? { login: originOfBase(base) } : {}) };
   }
   await chrome.storage.session.set({ jiraErr: all });
+}
+
+/* ── 이슈가 지워졌나 — Jira 는 익명 · 끝난 세션에도 404("없거나 볼 권한이 없습니다")를 준다. 로그인부터 본다 ── */
+/** 로그인 확인 — 한 번만 묻는다 (동기화 한 번 · 열기 한 번). 로그인이 안 됐으면 '로그인 필요' 를 던진다(토큰이 있으면 토큰으로 바꾼다) */
+const confirmer = (base: string, d: Deploy) => {
+  let p: Promise<void> | null = null;
+  return () => (p ??= myName(base, d).then(() => {}));
+};
+/** 이슈 하나 — 지워졌으면(로그인한 채 404) null */
+async function getIssue(base: string, d: Deploy, key: string, fields: string, confirm: () => Promise<void>): Promise<RawIssue | null> {
+  for (let n = 0; n < 2; n++) {
+    const tokBefore = viaToken.has(base);
+    const r = await call(base, `${api(d)}/issue/${enc(key)}?fields=${fields}`);
+    if (r.ok) return json<RawIssue>(r, `이슈 ${key}`);
+    if (r.status !== 404) return fail(r, `이슈 ${key}`);
+    await confirm();
+    if (tokBefore || !viaToken.has(base)) return null;
+    // 쿠키 세션은 끝났고 토큰으로 로그인됐다 — 토큰으로 다시 본다
+    warn('쿠키로는 이슈가 보이지 않아 개인 API 토큰으로 다시 본다', key, base);
+  }
+  return null;
+}
+/** 이 Comment 의 이슈 요청이 404 — 로그인한 채면 지워진 것: gone 을 남기고 더 넣지 않는다. 토큰으로 처음 들어갔으면 다음에 다시 */
+async function goneOn404(id: string, base: string, confirm: () => Promise<void>, tokBefore: boolean, what: string): Promise<void> {
+  await confirm();
+  const key = (await getComment(id))?.jira?.key;
+  if (!tokBefore && viaToken.has(base)) return warn(`${what} — 쿠키로는 이슈가 보이지 않아 토큰으로 바꿨다, 다음에 다시`, key, id);
+  warn(`${what} — Jira 에 이슈가 없다(로그인한 채 404) — 더 넣지 않고 동기화에서 뺀다`, key, id);
+  await patchJira(id, (j) => ({ ...j, gone: true }));
+}
+/** 동기화 밖(보낸 뒤 · 완료 · 고침 · 답글)에서 한 Comment 를 넣다 막혔다 — 사용자가 할 일(로그인 · 권한 · 연결)이면 한 줄, 아니면 남기기만 */
+async function settle(id: string, site: string, base: string, e: unknown, what: string, tokBefore: boolean): Promise<void> {
+  try {
+    if (e instanceof JiraError && e.status === 404 && !siteWide(e)) {
+      const d = await deployOf(base);
+      return await goneOn404(id, base, confirmer(base, d), tokBefore, what);
+    }
+    if (siteWide(e)) throw e;
+    warn(`${what} — 넣지 못했다, 다음 동기화 때 다시`, id, why(e));
+  } catch (e2) {
+    warn(`${what} — Jira 가 막혔다`, id, why(e2));
+    if (e2 instanceof JiraError && (e2.login || e2.kind === 'site')) await setErr(site, e2, base);
+  }
 }
 
 /* ── 보내기 ───────────────────────────────────────────────────────── */
@@ -401,16 +609,45 @@ async function parentFor(c: ExtComment): Promise<JiraGroupIssue | undefined> {
   return undefined;
 }
 
-/** 이슈 만들기 — 상위 이슈 연결을 Jira 가 받지 않으면 연결 없이(대신 라벨로) 한 번 더 */
+
+/** Jira 가 라벨을 받지 않는 사이트 — 앞으로 라벨 없이 (설정 창의 라벨 칸도 숨는다) */
+async function noLabels(site: string): Promise<void> {
+  const st = await jiraStore();
+  await setJiraStore({ maps: st.maps.map((m) => (m.site === site ? { ...m, hasLabels: false } : m)) });
+}
+/** 이슈 만들기 — Jira 가 라벨을 받지 않으면 라벨 없이, 상위 이슈 연결을 받지 않으면 연결 없이(대신 라벨로) 한 번 더 */
 async function createIssue(map: JiraMap, d: Deploy, fields: Record<string, unknown>, labels: string[], parent?: string, fallbackLabels: string[] = []): Promise<{ key: string; parentDropped: boolean }> {
   const base = jiraBase(map.base);
-  const useLabels = map.hasLabels !== false;
-  const body = (ls: string[], p?: string) => ({ fields: { ...fields, ...(useLabels && ls.length ? { labels: [...new Set(ls)] } : {}), ...(p ? { parent: { key: p } } : {}) } });
-  let r = await call(base, `${api(d)}/issue`, { method: 'POST', json: body(labels, parent) });
+  let useLabels = map.hasLabels !== false;
+  const withLabels = (ls: string[]) => useLabels && ls.length > 0;
+  const body = (ls: string[], p?: string) => ({ fields: { ...fields, ...(withLabels(ls) ? { labels: [...new Set(ls)] } : {}), ...(p ? { parent: { key: p } } : {}) } });
+  const post = (ls: string[], p?: string) => call(base, `${api(d)}/issue`, { method: 'POST', json: body(ls, p) });
+  const text400 = async (x: Response) =>
+    x.status !== 400
+      ? ''
+      : x
+          .clone()
+          .text()
+          .catch((e: unknown) => {
+            warn('이슈 만들기 400 — 응답 본문을 읽지 못했다', base, why(e));
+            return '';
+          });
+  /** 라벨을 받지 않으면(라벨 칸이 화면에 없다 · 모르는 칸) 라벨 없이 다시 */
+  const labelsRejected = async (r: Response, ls: string[]): Promise<Response> => {
+    const t = await text400(r);
+    if (!withLabels(ls) || !/labels/i.test(t)) return r;
+    warn('Jira 가 라벨을 받지 않는다 — 라벨 없이 다시 만들고, 이 사이트는 앞으로 라벨 없이', map.site, map.project, ls.join(','), t.slice(0, 300));
+    useLabels = false;
+    await noLabels(map.site);
+    return post(ls, ls === labels ? parent : undefined);
+  };
+  let r = await labelsRejected(await post(labels, parent), labels);
   if (!r.ok && parent && r.status === 400) {
-    const t = await r.clone().text().catch(() => '');
+    const t = await text400(r);
     if (/parent|상위/i.test(t)) {
-      r = await call(base, `${api(d)}/issue`, { method: 'POST', json: body([...labels, ...fallbackLabels]) });
+      warn('Jira 가 상위 이슈 연결을 받지 않는다 — 연결 없이 그룹 라벨로 다시', map.site, parent, t.slice(0, 300));
+      const ls = [...labels, ...fallbackLabels];
+      r = await labelsRejected(await post(ls), ls);
       const j = await json<{ key: string }>(r, '이슈 만들기');
       return { key: j.key, parentDropped: true };
     }
@@ -435,36 +672,37 @@ async function sendOne(id: string, opts: { labels?: string[]; parent?: string; f
   if (sending.has(id)) throw new JiraError('보내는 중입니다');
   sending.add(id);
   try {
-    const c = await getComment(id);
-    if (!c) throw new JiraError('Comment 없음');
-    if (c.jira) return { key: c.jira.key, url: c.jira.url, failed: [], already: true };
-    const map = await mapFor(c.page);
-    if (!mapReady(map)) throw new JiraError('이 사이트의 Jira 연결 없음');
-    const base = jiraBase(map.base);
-    await needPermission(base);
-    const d = await deployOf(base);
-    const s = await settings();
-    const fields = { project: { key: map.project.trim() }, issuetype: { id: map.type }, summary: summaryOf(c), description: description(c, s.groups, s.sig, d) };
-    const { key, parentDropped } = await createIssue(map, d, fields, [...map.labels, ...(opts.labels ?? [])], opts.parent, opts.fallbackLabels);
-    const url = `${base}/browse/${key}`;
-    // 만든 즉시 기억한다 — 첨부가 막혀도 같은 Comment 로 다시 만들지 않게
-    const jira: ExtJira = { key, url, site: originOf(c.page), sentAt: new Date().toISOString(), att: [] };
-    await patch(id, (x) => ({ ...x, jira }));
-    let failed: string[] = [];
-    try {
-      const up = await upload(base, d, key, await attachments(c, new Set()));
-      failed = up.failed;
-      await patchJira(id, (j) => ({ ...j, att: [...(j.att ?? []), ...up.done], ...(up.big.length ? { big: up.big } : {}) }));
-    } catch (e) {
-      failed = [`첨부 — ${(e as Error).message}`];
-    }
-    // 보내기 전에 단 답글도 댓글로
-    await pushReplies(id).catch(() => {});
-    await refreshStatus(id, base, d).catch(() => {});
-    return { key, url, failed, ...(opts.parent && !parentDropped ? { parent: opts.parent } : {}), ...(parentDropped ? { parentDropped } : {}) };
+    // 그 Comment 의 동기화 · 고침 · 답글이 도는 중이면 끝난 뒤 (첨부 · 댓글이 두 번 가지 않게)
+    return await locked(id, () => sendNow(id, opts));
   } finally {
     sending.delete(id);
   }
+}
+async function sendNow(id: string, opts: { labels?: string[]; parent?: string; fallbackLabels?: string[] }): Promise<SendResult> {
+  const c = await getComment(id);
+  if (!c) throw new JiraError('Comment 없음');
+  if (c.jira) return { key: c.jira.key, url: c.jira.url, failed: [], already: true };
+  const map = await mapFor(c.page);
+  if (!mapReady(map)) throw new JiraError('이 사이트의 Jira 연결 없음');
+  const base = jiraBase(map.base);
+  await needPermission(base);
+  const d = await deployOf(base);
+  const s = await settings();
+  const fields = { project: { key: map.project.trim() }, issuetype: { id: map.type }, summary: summaryOf(c), description: description(c, s.groups, s.sig, d) };
+  const { key, parentDropped } = await createIssue(map, d, fields, [...map.labels, ...(opts.labels ?? [])], opts.parent, opts.fallbackLabels);
+  const url = `${base}/browse/${key}`;
+  // 만든 즉시 기억한다 — 첨부가 막혀도 같은 Comment 로 다시 만들지 않게
+  const jira: ExtJira = { key, url, site: originOf(c.page), sentAt: new Date().toISOString(), att: [] };
+  await patch(id, (x) => ({ ...x, jira }));
+  // 첨부 — 막혀도 그때까지 올린 것을 기억한다(다음 동기화가 나머지만)
+  const { list, missing } = await attachments(c, new Set());
+  const up = await upload(base, d, key, list);
+  await patchJira(id, (j) => recordUpload(j, up, missing));
+  const failed = [...up.failed, ...(up.err ? [`첨부 — ${(up.err as Error).message}`] : [])];
+  // 보내기 전에 단 답글도 댓글로
+  await repliesNow(id, base, d).catch((e: unknown) => warn('보낸 뒤 답글을 댓글로 넣지 못했다 — 다음 동기화 때 다시', key, why(e)));
+  await refreshStatus(id, base, d).catch((e: unknown) => warn('보낸 이슈의 상태를 읽지 못했다 — 다음 동기화 때', key, why(e)));
+  return { key, url, failed, ...(opts.parent && !parentDropped ? { parent: opts.parent } : {}), ...(parentDropped ? { parentDropped } : {}) };
 }
 
 /** 카드의 ✈ — 그룹이 상위 이슈로 보내졌으면 그 아래로 */
@@ -539,6 +777,7 @@ export async function sendGroup(groupId: string, mode: 'label' | 'parent'): Prom
       res.failed.push(...r.failed);
       if (r.parentDropped) res.note = 'Jira 가 상위 이슈 연결을 받지 않아 그룹을 라벨로 보냈습니다';
     } catch (e) {
+      warn('그룹 보내기 — 이 Comment 는 보내지 못했다', g.id, c.id, why(e));
       res.errors.push(`${summaryOf(c).slice(0, 30)} — ${(e as Error).message}`);
       if (e instanceof JiraError && e.login) break;
     }
@@ -548,26 +787,31 @@ export async function sendGroup(groupId: string, mode: 'label' | 'parent'): Prom
   return res;
 }
 
-/* ── 열기 — 이슈가 지워졌으면 알리고 보내기 전으로 ─────────────────── */
+
+/* ── 열기 — 이슈가 지워졌으면(로그인한 채 404) 알리고 보내기 전으로. 로그인이 안 됐으면 지우지 않고 그대로 연다 ── */
 export async function openIssue(id: string): Promise<{ url: string; gone?: false; error?: string } | { gone: true; key: string }> {
   const c = await getComment(id);
   if (!c?.jira) throw new JiraError('보낸 이슈가 없습니다');
   const base = baseOfIssue(c.jira.url);
+  const key = c.jira.key;
   try {
     await needPermission(base);
     const d = await deployOf(base);
-    const r = await call(base, `${api(d)}/issue/${enc(c.jira.key)}?fields=status`);
-    if (r.status === 404) {
-      const key = c.jira.key;
-      await patch(id, (x) => {
-        const { jira: _j, ...rest } = x;
-        return { ...rest, history: [...x.history, { at: new Date().toISOString(), by: '', field: 'jira', from: key, to: undefined }] } as ExtComment;
-      });
+    const issue = await getIssue(base, d, key, 'status', confirmer(base, d));
+    if (!issue) {
+      warn('열려던 이슈가 Jira 에 없다(로그인한 채 404) — 보내기 전으로 돌린다', key, id);
+      await locked(id, () =>
+        patch(id, (x) => {
+          const { jira: _j, ...rest } = x;
+          return { ...rest, history: [...x.history, { at: new Date().toISOString(), by: '', field: 'jira', from: key, to: undefined }] } as ExtComment;
+        }),
+      );
       return { gone: true, key };
     }
-    if (r.ok) await applyStatus(id, (await r.json()) as RawIssue);
-    else return { url: c.jira.url, error: (await fail(r, '이슈').catch((e: Error) => e.message)) as string };
+    await locked(id, () => applyStatus(id, issue));
   } catch (e) {
+    // 그래도 연다 — 로그인이 필요하면 Jira 가 그 탭에서 묻는다
+    warn('이슈를 열기 전에 Jira 에서 확인하지 못했다 — 그대로 연다', key, why(e));
     return { url: c.jira.url, error: (e as Error).message };
   }
   return { url: c.jira.url };
@@ -579,8 +823,9 @@ export async function openGroupIssue(groupId: string): Promise<{ url: string; er
   try {
     await needPermission(base);
     const d = await deployOf(base);
-    const r = await call(base, `${api(d)}/issue/${enc(p.key)}?fields=status`);
-    if (r.status === 404) {
+    const issue = await getIssue(base, d, p.key, 'status', confirmer(base, d));
+    if (!issue) {
+      warn('그룹의 상위 이슈가 Jira 에 없다(로그인한 채 404) — 그룹 보내기로 돌린다', p.key, groupId);
       const st = await jiraStore();
       const groups = { ...st.groups };
       delete groups[groupId];
@@ -588,6 +833,7 @@ export async function openGroupIssue(groupId: string): Promise<{ url: string; er
       return { gone: true, key: p.key };
     }
   } catch (e) {
+    warn('상위 이슈를 열기 전에 Jira 에서 확인하지 못했다 — 그대로 연다', p.key, why(e));
     return { url: p.url, error: (e as Error).message };
   }
   return { url: p.url };
@@ -601,16 +847,19 @@ interface RawIssue {
     comment?: { comments: { id: string; author?: { displayName?: string; name?: string }; created: string; body: unknown }[] };
   };
 }
+/** 읽은 상태를 Comment 에 — 이슈가 보였으니 gone 도 걷는다 */
 async function applyStatus(id: string, issue: RawIssue): Promise<void> {
   const st = issue.fields.status;
-  if (!st) return;
-  await patchJira(id, (j) => (j.status === st.name && j.cat === st.statusCategory?.key ? j : { ...j, status: st.name, cat: st.statusCategory?.key }));
+  await patchJira(id, (j) => {
+    const { gone: _g, ...rest } = j;
+    return st ? { ...rest, status: st.name, cat: st.statusCategory?.key } : rest;
+  });
 }
 async function refreshStatus(id: string, base: string, d: Deploy): Promise<void> {
   const c = await getComment(id);
   if (!c?.jira) return;
   const r = await call(base, `${api(d)}/issue/${enc(c.jira.key)}?fields=status`);
-  if (r.ok) await applyStatus(id, (await r.json()) as RawIssue);
+  await applyStatus(id, await json<RawIssue>(r, `이슈 ${c.jira.key}`));
 }
 
 /** 완료 ↔ 상태 — 완료면 상태 분류 done 으로, 풀면 new(없으면 indeterminate)로. 이름이 Done · 완료 / To Do · 해야 할 일 같은 것을 먼저 */
@@ -624,82 +873,140 @@ async function transition(base: string, d: Deploy, key: string, done: boolean): 
   const like = done ? /^(done|완료|closed|resolved|해결)/i : /(to ?do|해야 할 일|open|열림|reopen|backlog|백로그)/i;
   const pool = done ? transitions.filter((t) => cat(t) === 'done') : [...transitions.filter((t) => cat(t) === 'new'), ...transitions.filter((t) => cat(t) === 'indeterminate')];
   const pick = pool.find((t) => like.test(t.name) || like.test(t.to?.name ?? '')) ?? pool[0];
-  if (!pick) throw new JiraError(done ? `이슈 ${key} 를 완료로 바꿀 전환이 없습니다` : `이슈 ${key} 를 되돌릴 전환이 없습니다`);
+  if (!pick) {
+    const e = new JiraError(done ? `이슈 ${key} 를 완료로 바꿀 전환이 없습니다` : `이슈 ${key} 를 되돌릴 전환이 없습니다`, 0, false, 'perm');
+    e.cat = now;
+    warn('Jira 에 맞는 전환이 없다', key, done ? '완료로' : '되돌리기', `지금 ${now ?? '?'}`, transitions.map((t) => `${t.name}→${cat(t)}`).join(', ') || '(전환 없음)');
+    throw e;
+  }
   const r = await call(base, `${api(d)}/issue/${enc(key)}/transitions`, { method: 'POST', json: { transition: { id: pick.id } } });
-  if (!r.ok) await fail(r, `이슈 ${key} 전환`);
+  if (!r.ok)
+    await fail(r, `이슈 ${key} 전환`).catch((e: unknown) => {
+      if (e instanceof JiraError) e.cat = now;
+      throw e;
+    });
   return { status: pick.to?.name ?? pick.name, cat: cat(pick) };
+}
+/** 넣으려는 완료(wantDone)를 Jira 상태로 — 다시 해도 안 되면(전환 없음 · 필요한 칸 · 권한) 다시 넣지 않고 그때 상태를 doneHold 로 */
+async function doneNow(id: string, base: string, d: Deploy): Promise<void> {
+  const c = await getComment(id);
+  if (!c?.jira || c.jira.gone || c.jira.wantDone === undefined) return;
+  const want = c.jira.wantDone;
+  const key = c.jira.key;
+  let t: { status: string; cat: string } | null;
+  try {
+    t = await transition(base, d, key, want);
+  } catch (e) {
+    if (!permanent(e)) throw e;
+    const hold = (e as JiraError).cat ?? c.jira.cat ?? '';
+    warn('완료를 Jira 상태로 넣을 수 없다 — 다시 넣지 않고, Jira 상태가 바뀔 때까지 로컬 완료를 그대로 둔다', key, want ? '완료' : '풀기', `Jira 상태 분류 ${hold || '?'}`, why(e));
+    pushedAt.set(id, Date.now());
+    await patchJira(id, (j) => {
+      if (j.wantDone !== want) return j;
+      const { wantDone: _w, ...rest } = j;
+      return { ...rest, doneHold: hold };
+    });
+    return;
+  }
+  pushedAt.set(id, Date.now());
+  await patchJira(id, (j) => {
+    const { wantDone: _w, doneHold: _h, ...rest } = j;
+    const next = t ? { ...rest, status: t.status, cat: t.cat } : rest;
+    // 그 사이 다시 바꿨으면 새로 넣을 것을 남긴다
+    return j.wantDone === want ? next : { ...next, wantDone: j.wantDone };
+  });
 }
 
 /** 완료를 바꿨다 — Jira 상태도. 넣는 동안 · 막히면 wantDone 을 남겨 동기화가 Jira 상태로 덮지 않게 */
 export async function pushDone(id: string): Promise<void> {
   const c = await getComment(id);
-  if (!c?.jira) return;
-  const want = !!c.done;
-  await patchJira(id, (j) => ({ ...j, wantDone: want }));
+  if (!c?.jira || c.jira.gone) return;
+  const site = c.jira.site;
   const base = baseOfIssue(c.jira.url);
+  const tokBefore = viaToken.has(base);
   try {
-    await needPermission(base);
-    const d = await deployOf(base);
-    const t = await transition(base, d, c.jira.key, want);
-    await patchJira(id, (j) => {
-      const { wantDone: _w, ...rest } = j;
-      return t ? { ...rest, status: t.status, cat: t.cat } : rest;
+    await locked(id, async () => {
+      const cur = await getComment(id);
+      if (!cur?.jira || cur.jira.gone) return;
+      const want = !!cur.done;
+      await patchJira(id, (j) => {
+        const { doneHold: _h, ...rest } = j;
+        return { ...rest, wantDone: want };
+      });
+      await needPermission(base);
+      await doneNow(id, base, await deployOf(base));
     });
-    await setErr(c.jira.site, null);
+    await setErr(site, null);
   } catch (e) {
-    await setErr(c.jira.site, e, base);
+    await settle(id, site, base, e, '완료 → Jira 상태', tokBefore);
   }
 }
 
 /** 제목 · 본문을 고쳤다 / 그림을 붙였다 — 이슈 제목 · 설명을 고치고 새 첨부를 올린다 */
 export async function pushEdit(id: string): Promise<void> {
   const c = await getComment(id);
-  if (!c?.jira) return;
+  if (!c?.jira || c.jira.gone) return;
+  const site = c.jira.site;
   const base = baseOfIssue(c.jira.url);
+  const tokBefore = viaToken.has(base);
   try {
-    await needPermission(base);
-    await editNow(id, base, await deployOf(base));
-    await setErr(c.jira.site, null);
+    await locked(id, async () => {
+      await needPermission(base);
+      await editNow(id, base, await deployOf(base));
+    });
+    await setErr(site, null);
   } catch (e) {
-    await setErr(c.jira.site, e, base);
+    await settle(id, site, base, e, '고침 → Jira 이슈', tokBefore);
   }
 }
 async function editNow(id: string, base: string, d: Deploy): Promise<void> {
   const c = await getComment(id);
-  if (!c?.jira) return;
+  if (!c?.jira || c.jira.gone) return;
   if (c.jira.dirty) {
     const s = await settings();
     const r = await call(base, `${api(d)}/issue/${enc(c.jira.key)}`, { method: 'PUT', json: { fields: { summary: summaryOf(c), description: description(c, s.groups, s.sig, d) } } });
-    if (!r.ok) await fail(r, `이슈 ${c.jira.key} 고치기`);
-    await patchJira(id, (j) => {
-      const { dirty: _d, ...rest } = j;
-      return rest;
+    if (!r.ok) {
+      const e = await fail(r, `이슈 ${c.jira.key} 고치기`).catch((x: unknown) => x);
+      if (!permanent(e)) throw e;
+      warn('Jira 가 이슈 고치기를 받지 않는다 — 다시 넣지 않는다', c.jira.key, why(e));
+    }
+    // 그 사이 또 고쳤으면 dirty 를 남긴다 — 그 고침이 다음 차례에 넣는다
+    await patch(id, (x) => {
+      if (!x.jira || x.updatedAt !== c.updatedAt) return null;
+      const { dirty: _d, ...rest } = x.jira;
+      return { ...x, jira: rest };
     });
   }
   await pushAttachments(id, base, d);
 }
 async function pushAttachments(id: string, base: string, d: Deploy): Promise<void> {
   const c = await getComment(id);
-  if (!c?.jira) return;
-  // 이미 올린 것 · 너무 컸던 것 · 캡처(보낼 때 한 번)는 빼고
-  const skip = new Set([...(c.jira.att ?? []), ...(c.jira.big ?? []), ...(c.shot ? [`shot:${c.shot.sha}`] : [])]);
-  const list = await attachments(c, skip);
-  if (!list.length) return;
-  const up = await upload(base, d, c.jira.key, list);
-  await patchJira(id, (j) => ({ ...j, att: [...(j.att ?? []), ...up.done], big: [...(j.big ?? []), ...up.big] }));
-  if (up.failed.length) throw new JiraError(`첨부를 올리지 못했습니다 — ${up.failed.join(', ')}`);
+  if (!c?.jira || c.jira.gone) return;
+  // 이미 올린 것 · 너무 컸던 것 · 다시 올리지 않기로 한 것은 빼고 — 보낼 때 막힌 화면 캡처도 여기서 다시
+  const skip = new Set([...(c.jira.att ?? []), ...(c.jira.big ?? []), ...Object.entries(c.jira.attFail ?? {}).filter(([, n]) => n >= TRIES).map(([s]) => s)]);
+  const { list, missing } = await attachments(c, skip);
+  if (!list.length && !missing.length) return;
+  const up: Uploaded = list.length ? await upload(base, d, c.jira.key, list) : { done: [], big: [], bad: {}, failed: [] };
+  await patchJira(id, (j) => recordUpload(j, up, missing));
+  if (up.err) throw up.err;
 }
 
-/** Jira 댓글이 없는 답글을 댓글로 */
-async function pushReplies(id: string): Promise<void> {
+/** Jira 댓글이 없는 답글을 댓글로 — Jira 가 받지 않는 답글(4xx)은 badReplies 에 남겨 다시 넣지 않는다 */
+async function repliesNow(id: string, base: string, d: Deploy): Promise<void> {
   const c = await getComment(id);
-  if (!c?.jira) return;
-  const todo = c.replies.filter((r) => !r.jira && r.body.trim());
-  if (!todo.length) return;
-  const base = baseOfIssue(c.jira.url);
-  const d = await deployOf(base);
+  if (!c?.jira || c.jira.gone) return;
+  const bad = new Set(c.jira.badReplies ?? []);
+  const todo = c.replies.filter((r) => !r.jira && r.body.trim() && !bad.has(r.id));
   for (const r of todo) {
-    const res = await json<{ id: string }>(await call(base, `${api(d)}/issue/${enc(c.jira.key)}/comment`, { method: 'POST', json: { body: commentBody(r.body, d) } }), '댓글');
+    const resp = await call(base, `${api(d)}/issue/${enc(c.jira.key)}/comment`, { method: 'POST', json: { body: commentBody(r.body, d) } });
+    if (!resp.ok) {
+      const e = await fail(resp, '댓글').catch((x: unknown) => x);
+      if (!permanent(e)) throw e;
+      warn('Jira 가 답글을 댓글로 받지 않는다 — 다시 넣지 않는다', c.jira.key, r.id, why(e));
+      await patchJira(id, (j) => ({ ...j, badReplies: [...new Set([...(j.badReplies ?? []), r.id])] }));
+      continue;
+    }
+    const res = await json<{ id: string }>(resp, '댓글');
     await patch(id, (x) => ({ ...x, replies: x.replies.map((y) => (y.id === r.id ? { ...y, jira: String(res.id) } : y)) }));
   }
 }
@@ -710,45 +1017,79 @@ export async function addReply(id: string, body: string, author: string): Promis
   if (!text0) return getComment(id).then((c) => c ?? null);
   const reply: Reply = { id: crypto.randomUUID(), author: author.trim(), at: new Date().toISOString(), body: text0 };
   const next = await patch(id, (c) => ({ ...c, replies: [...c.replies, reply] }));
-  if (next?.jira) {
+  if (next?.jira && !next.jira.gone) {
     const site = next.jira.site;
     const base = baseOfIssue(next.jira.url);
+    const tokBefore = viaToken.has(base);
     void (async () => {
       try {
-        await needPermission(base);
-        await pushReplies(id);
+        await locked(id, async () => {
+          await needPermission(base);
+          await repliesNow(id, base, await deployOf(base));
+        });
         await setErr(site, null);
       } catch (e) {
-        await setErr(site, e, base);
+        await settle(id, site, base, e, '답글 → Jira 댓글', tokBefore);
       }
     })();
   }
   return next;
 }
 
-/* ── 동기화 — 패널이 열려 있을 때 그 사이트의 보낸 이슈를 JQL 한 번으로 ── */
-async function search(base: string, d: Deploy, keys: string[]): Promise<Map<string, RawIssue>> {
+/* ── 동기화 — 패널이 보일 때 그 사이트의 보낸 이슈를 JQL 로 (50개씩) ── */
+const CHUNK = 50;
+/** 키들의 이슈 — 지워진 키(gone)는 따로. 찾기가 400(지워진 · 볼 수 없는 키)이면 오류에 나온 키만 하나씩 보고 나머지를 다시 찾는다 */
+async function search(base: string, d: Deploy, keys: string[], confirm: () => Promise<void>): Promise<{ issues: Map<string, RawIssue>; gone: string[] }> {
   const out = new Map<string, RawIssue>();
-  const jql = enc(`key in (${keys.join(',')})`);
-  const q = `?jql=${jql}&fields=status,comment&maxResults=${Math.min(100, keys.length)}`;
-  let r = await call(base, d === 'Cloud' ? `${api(d)}/search/jql${q}` : `${api(d)}/search${q}`);
-  if (d === 'Cloud' && r.status === 404) r = await call(base, `${api(d)}/search${q}`);
-  if (r.ok) {
-    for (const i of ((await r.json()) as { issues: RawIssue[] }).issues) out.set(i.key, i);
-    return out;
+  const gone: string[] = [];
+  const one = async (k: string) => {
+    try {
+      const i = await getIssue(base, d, k, 'status,comment', confirm);
+      if (i) out.set(k, i);
+      else gone.push(k);
+    } catch (e) {
+      if (siteWide(e)) throw e;
+      warn('동기화 — 이슈를 읽지 못했다, 이번에는 건너뛴다', k, why(e));
+    }
+  };
+  for (let at = 0; at < keys.length; at += CHUNK) {
+    let left = keys.slice(at, at + CHUNK);
+    while (left.length) {
+      const q = `?jql=${enc(`key in (${left.join(',')})`)}&fields=status,comment&maxResults=${left.length}`;
+      let r = await call(base, d === 'Cloud' ? `${api(d)}/search/jql${q}` : `${api(d)}/search${q}`);
+      if (d === 'Cloud' && r.status === 404) r = await call(base, `${api(d)}/search${q}`);
+      if (r.ok) {
+        for (const i of (await json<{ issues?: RawIssue[] }>(r, '이슈 찾기')).issues ?? []) out.set(i.key, i);
+        const rest = left.filter((k) => !out.has(k));
+        // Jira 가 maxResults 를 줄였다 — 나머지를 다시
+        if (rest.length && rest.length < left.length) {
+          left = rest;
+          continue;
+        }
+        if (rest.length) {
+          warn('동기화 — 찾기에 나오지 않은 이슈를 하나씩 본다', rest.join(','));
+          for (const k of rest) await one(k);
+        }
+        break;
+      }
+      if (r.status !== 400) await fail(r, '이슈 찾기');
+      // 지워진 · 볼 수 없는 키가 섞이면 JQL 이 통째로 막힌다 — 오류에 나온 키만 하나씩 (못 알아보면 모두)
+      const t = await r.text().catch((e: unknown) => {
+        warn('이슈 찾기 400 — 응답 본문을 읽지 못했다', base, why(e));
+        return '';
+      });
+      const named = left.filter((k) => t.includes(`'${k}'`) || t.includes(`"${k}"`));
+      const check = named.length ? named : left;
+      warn('동기화 — 찾기가 400 이라 이 키들을 하나씩 본다', check.join(','), t.slice(0, 300));
+      for (const k of check) await one(k);
+      left = left.filter((k) => !check.includes(k));
+    }
   }
-  if (r.status !== 400) await fail(r, '이슈 찾기');
-  // 지워진 키가 섞이면 JQL 이 통째로 막힌다 — 하나씩
-  for (const k of keys) {
-    const one = await call(base, `${api(d)}/issue/${enc(k)}?fields=status,comment`);
-    if (one.ok) out.set(k, (await one.json()) as RawIssue);
-    else if (one.status !== 404) await fail(one, `이슈 ${k}`);
-  }
-  return out;
+  return { issues: out, gone };
 }
 
 export async function sync(site: string): Promise<{ ok: true; changed: number } | { error: string; login?: string }> {
-  const sent = (await commentsOfSite(site)).filter((c) => c.jira);
+  const sent = (await commentsOfSite(site)).filter((c) => c.jira && !c.jira.gone);
   if (!sent.length) {
     await setErr(site, null);
     return { ok: true, changed: 0 };
@@ -758,69 +1099,117 @@ export async function sync(site: string): Promise<{ ok: true; changed: number } 
     const b = baseOfIssue(c.jira!.url);
     byBase.set(b, [...(byBase.get(b) ?? []), c]);
   }
-  let changed = 0;
-  for (const [base, list] of byBase) {
-    try {
-      await needPermission(base);
-      const d = await deployOf(base);
-      // 못 넣은 것부터 다시 — 완료 · 고침 · 답글 · 첨부
-      for (const c of list) {
-        if (c.jira!.wantDone !== undefined) {
-          const t = await transition(base, d, c.jira!.key, c.jira!.wantDone);
-          await patchJira(c.id, (j) => {
-            const { wantDone: _w, ...rest } = j;
-            return t ? { ...rest, status: t.status, cat: t.cat } : rest;
-          });
+  let changedN = 0;
+  return quietly(async () => {
+    for (const [base, list] of byBase) {
+      try {
+        await needPermission(base);
+        const d = await deployOf(base);
+        const confirm = confirmer(base, d);
+        const goneIds = new Set<string>();
+        // 못 넣은 것부터 다시 — 완료 · 고침 · 답글 · 첨부. 한 Comment 가 막혀도 나머지는 한다
+        for (const c of list) {
+          const tokBefore = viaToken.has(base);
+          try {
+            await locked(c.id, async () => {
+              await doneNow(c.id, base, d);
+              await editNow(c.id, base, d);
+              await repliesNow(c.id, base, d);
+            });
+          } catch (e) {
+            if (siteWide(e)) throw e;
+            if (e instanceof JiraError && e.status === 404) {
+              await goneOn404(c.id, base, confirm, tokBefore, '동기화');
+              if ((await getComment(c.id))?.jira?.gone) goneIds.add(c.id);
+            } else warn('동기화 — 이 Comment 는 넣지 못해 건너뛴다(다음에 다시)', c.jira!.key, c.id, why(e));
+          }
         }
-        await editNow(c.id, base, d);
-        await pushReplies(c.id);
+        const live = list.filter((c) => !goneIds.has(c.id));
+        let who = (await jiraStore()).who[base] || '';
+        if (!who)
+          who = await myName(base, d).catch((e: unknown) => {
+            if (siteWide(e)) throw e;
+            warn('동기화 — Jira 이름을 읽지 못해 기록에 "Jira" 로 남긴다', base, why(e));
+            return '';
+          });
+        who ||= 'Jira';
+        // 이 때 뒤에 로컬에서 바꾼 완료 · 넣은 상태는 찾기 결과(그 전 모습)로 덮지 않는다
+        const started = Date.now();
+        const { issues, gone } = await search(base, d, live.map((c) => c.jira!.key), confirm);
+        for (const k of gone) {
+          const c = live.find((x) => x.jira!.key === k);
+          if (!c) continue;
+          warn('동기화 — Jira 에 이슈가 없다(로그인한 채 404) — 더 넣지 않고 동기화에서 뺀다', k, c.id);
+          await locked(c.id, () => patchJira(c.id, (j) => ({ ...j, gone: true })));
+        }
+        for (const c0 of live) {
+          const issue = issues.get(c0.jira!.key);
+          if (!issue) continue;
+          try {
+            await locked(c0.id, () => pull(c0.id, issue, who, started).then((n) => void (changedN += n)));
+          } catch (e) {
+            warn('동기화 — 이 Comment 에 Jira 상태 · 댓글을 넣지 못했다', c0.jira!.key, c0.id, why(e));
+          }
+        }
+        await setErr(site, null);
+      } catch (e) {
+        warn('Jira 동기화 실패', site, base, why(e));
+        await setErr(site, e, base);
+        return { error: `Jira 동기화 실패 — ${(e as Error).message}`, ...(e instanceof JiraError && e.login ? { login: originOfBase(base) } : {}) };
       }
-      const who = (await jiraStore()).who[base] || (await myName(base, d).catch(() => '')) || 'Jira';
-      const issues = await search(base, d, list.map((c) => c.jira!.key));
-      for (const c0 of list) {
-        const issue = issues.get(c0.jira!.key);
-        if (!issue) continue;
-        await patch(c0.id, (c) => {
-          if (!c.jira) return null;
-          let dirty = false;
-          const next: ExtComment = { ...c, jira: { ...c.jira }, history: [...c.history], replies: [...c.replies] };
-          const st = issue.fields.status;
-          if (st && (next.jira!.status !== st.name || next.jira!.cat !== st.statusCategory?.key)) {
-            next.jira!.status = st.name;
-            next.jira!.cat = st.statusCategory?.key;
-            dirty = true;
-          }
-          // 완료 — 넣으려는 것이 없을 때만 Jira 를 따른다
-          if (st?.statusCategory && next.jira!.wantDone === undefined) {
-            const done = st.statusCategory.key === 'done';
-            if (done !== !!next.done) {
-              const at = new Date().toISOString();
-              const to = done ? { by: who, at } : undefined;
-              next.history.push({ at, by: who, field: 'done', from: next.done, to });
-              if (to) next.done = to;
-              else delete next.done;
-              next.updatedAt = at;
-              dirty = true;
-            }
-          }
-          // 댓글 → 답글 (Jira 댓글 id 로 한 번만)
-          const have = new Set(next.replies.map((r) => r.jira).filter(Boolean));
-          for (const jc of issue.fields.comment?.comments ?? []) {
-            if (have.has(String(jc.id))) continue;
-            next.replies.push({ id: crypto.randomUUID(), author: jc.author?.displayName || jc.author?.name || 'Jira', at: new Date(jc.created).toISOString(), body: adfText(jc.body).trim(), jira: String(jc.id) });
-            dirty = true;
-          }
-          if (dirty) changed++;
-          return dirty ? next : null;
-        });
-      }
-      await setErr(site, null);
-    } catch (e) {
-      await setErr(site, e, base);
-      return { error: `Jira 동기화 실패 — ${(e as Error).message}`, ...(e instanceof JiraError && e.login ? { login: originOfBase(base) } : {}) };
     }
-  }
-  return { ok: true, changed };
+    return { ok: true as const, changed: changedN };
+  });
+}
+/** 찾은 이슈 → Comment (상태 · 완료 · 댓글). 바뀌었으면 1 */
+async function pull(id: string, issue: RawIssue, who: string, started: number): Promise<number> {
+  let n = 0;
+  await patch(id, (c) => {
+    if (!c.jira || c.jira.gone) return null;
+    let dirty = false;
+    const next: ExtComment = { ...c, jira: { ...c.jira }, history: [...c.history], replies: [...c.replies] };
+    const j = next.jira!;
+    const st = issue.fields.status;
+    // 찾은 뒤에 로컬에서 바꿨다 — 그 상태 · 완료는 다음 동기화 때
+    const fresh = Date.parse(c.updatedAt) >= started || (pushedAt.get(id) ?? 0) >= started;
+    if (st && !fresh && (j.status !== st.name || j.cat !== st.statusCategory?.key)) {
+      j.status = st.name;
+      j.cat = st.statusCategory?.key;
+      dirty = true;
+    }
+    // 완료 — 넣으려는 것이 없을 때만 Jira 를 따른다. 넣을 수 없었던 완료(doneHold)는 Jira 상태가 바뀔 때까지 그대로
+    if (st?.statusCategory && !fresh && j.wantDone === undefined) {
+      const cat = st.statusCategory.key;
+      let follow = true;
+      if (j.doneHold !== undefined) {
+        if (cat === j.doneHold) follow = false;
+        else {
+          delete j.doneHold;
+          dirty = true;
+        }
+      }
+      const done = cat === 'done';
+      if (follow && done !== !!next.done) {
+        const at = new Date().toISOString();
+        const to = done ? { by: who, at } : undefined;
+        next.history.push({ at, by: who, field: 'done', from: next.done, to });
+        if (to) next.done = to;
+        else delete next.done;
+        next.updatedAt = at;
+        dirty = true;
+      }
+    }
+    // 댓글 → 답글 (Jira 댓글 id 로 한 번만)
+    const have = new Set(next.replies.map((r) => r.jira).filter(Boolean));
+    for (const jc of issue.fields.comment?.comments ?? []) {
+      if (have.has(String(jc.id))) continue;
+      next.replies.push({ id: crypto.randomUUID(), author: jc.author?.displayName || jc.author?.name || 'Jira', at: new Date(jc.created).toISOString(), body: adfText(jc.body).trim(), jira: String(jc.id) });
+      dirty = true;
+    }
+    if (dirty) n = 1;
+    return dirty ? next : null;
+  });
+  return n;
 }
 
 /** 그 사이트의 Jira 주소 */

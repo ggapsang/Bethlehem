@@ -6,7 +6,12 @@
  * 로그인 — GET /login 이 쿠키(mocksession)를 굽는다. 쿠키나 Authorization(Basic hong@example.com:tok · Bearer pat) 없이 /rest 는 401.
  * 쓰기(POST · PUT)에 Origin: chrome-extension://… 이 오면 403 "XSRF check failed" (진짜 Jira 처럼). X-Atlassian-Token: no-check 없는 첨부도 403.
  * 시험이 상태를 보고 바꾸는 곳 — GET /__mock/state · POST /__mock/set { status?: {key, name}, comment?: {key, author, body}, remove?: key, rejectParent?: bool, maxAttach?: n,
- *   denySummary?: 글 (그 글이 든 제목의 이슈 만들기는 403), createDelay?: ms (이슈 만들기를 늦춘다) } */
+ *   denySummary?: 글 (그 글이 든 제목의 이슈 만들기는 403), createDelay?: ms (이슈 만들기를 늦춘다),
+ *   실패 · 경합 — attachStatus?: HTTP (첨부를 그 코드로 거절, 0 = 받음), attachDelay?: ms, attach401After?: n (첨부 n 개를 받은 뒤부터 401, -1 = 끔),
+ *   noDone?: bool (완료 분류 전환이 없다), transitionStatus?: HTTP (전환 POST 를 거절 — 전환 화면에 필요한 칸), commentStatus?: HTTP (댓글 POST 거절), commentDelay?: ms,
+ *   anon404?: bool (로그인 없이 이슈 GET 은 404 · 찾기는 400 — 진짜 Jira 처럼 "없거나 볼 권한이 없습니다"), rejectLabels?: bool (라벨이 든 이슈 만들기는 400),
+ *   html200?: bool (SSO 프록시 — /rest 가 200 HTML 로그인 화면), searchDelay?: ms (찾기 결과를 만든 뒤 늦게 보낸다 — 그 사이 바뀐 것은 안 들어간다) }
+ * 찾기는 maxResults(기본 50, 100까지)만큼만 돌려준다. 없는 키가 섞이면 400 — 없는 키마다 한 줄 */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 
 export interface MockIssue {
@@ -26,7 +31,7 @@ export interface MockJira {
   server: Server;
   issues: Map<string, MockIssue>;
   log: { method: string; path: string; origin?: string; auth: 'cookie' | 'token' | 'none' }[];
-  flags: { rejectParent: boolean; maxAttach: number; denySummary: string; createDelay: number };
+  flags: { rejectParent: boolean; maxAttach: number; denySummary: string; createDelay: number; attachStatus: number; attachDelay: number; attach401After: number; noDone: boolean; transitionStatus: number; commentStatus: number; commentDelay: number; anon404: boolean; rejectLabels: boolean; html200: boolean; searchDelay: number };
   close(): Promise<void>;
 }
 
@@ -44,7 +49,9 @@ const TRANSITIONS = [
 export function startMockJira(mode: 'cloud' | 'dc', opts: { port?: number; host?: string } = {}): Promise<MockJira> {
   const issues = new Map<string, MockIssue>();
   const log: MockJira['log'] = [];
-  const flags = { rejectParent: false, maxAttach: 5 * 1024 * 1024, denySummary: '', createDelay: 0 };
+  const flags = { rejectParent: false, maxAttach: 5 * 1024 * 1024, denySummary: '', createDelay: 0, attachStatus: 0, attachDelay: 0, attach401After: -1, noDone: false, transitionStatus: 0, commentStatus: 0, commentDelay: 0, anon404: false, rejectLabels: false, html200: false, searchDelay: 0 };
+  let attachTaken = 0;
+  const later = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
   let seq = 100;
   let cseq = 1000;
   const v = mode === 'cloud' ? '3' : '2';
@@ -112,6 +119,11 @@ export function startMockJira(mode: 'cloud' | 'dc', opts: { port?: number; host?
       if (typeof b.maxAttach === 'number') flags.maxAttach = b.maxAttach;
       if (typeof b.denySummary === 'string') flags.denySummary = b.denySummary;
       if (typeof b.createDelay === 'number') flags.createDelay = b.createDelay;
+      for (const k of ['attachStatus', 'attachDelay', 'attach401After', 'transitionStatus', 'commentStatus', 'commentDelay', 'searchDelay'] as const) if (typeof b[k] === 'number') flags[k] = b[k];
+      for (const k of ['noDone', 'anon404', 'rejectLabels', 'html200'] as const) if (typeof b[k] === 'boolean') flags[k] = b[k];
+      if (typeof b.attach401After === 'number') attachTaken = 0;
+      if (Array.isArray(b.statuses)) for (const x of b.statuses as { key: string; name: string }[]) issues.get(x.key)!.status = x.name;
+      if (Array.isArray(b.removeAll)) for (const k of b.removeAll as string[]) issues.delete(k);
       return send(res, 200, { ok: true });
     }
     if (path === '/login') {
@@ -126,11 +138,23 @@ export function startMockJira(mode: 'cloud' | 'dc', opts: { port?: number; host?
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       return res.end(`<!doctype html><title>${path.slice(8)}</title><h1>${path.slice(8)}</h1>`);
     }
+    if (flags.html200 && path.startsWith('/rest/')) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      return res.end('<!doctype html><title>SSO 로그인</title><form action="/sso"><input name="id"></form>');
+    }
     if (path === '/rest/api/2/serverInfo') return send(res, 200, { baseUrl: base, version: mode === 'cloud' ? '1001.0.0' : '9.12.0', deploymentType: mode === 'cloud' ? 'Cloud' : 'Server' });
     const m = /^\/rest\/api\/(2|3)(\/.*)$/.exec(path);
     if (!m) return send(res, 404, { errorMessages: ['없는 주소'] });
     const rest = m[2];
     if (m[1] !== v && !(m[1] === '2' && rest === '/myself')) return send(res, 404, { errorMessages: [`이 가짜 Jira 는 REST v${v} 만`] });
+    if (auth === 'none' && flags.anon404 && method === 'GET' && !rest.startsWith('/myself')) {
+      // 로그인하지 않은 사람에게 Jira 는 "없다" 고 한다 — 이슈는 404, 찾기는 키마다 400
+      if (/^\/issue\/[^/]+/.test(rest)) return send(res, 404, { errorMessages: ['Issue does not exist or you do not have permission to see it.'] });
+      if (rest === '/search' || rest === '/search/jql') {
+        const keys = (/key in \(([^)]*)\)/.exec(u.searchParams.get('jql') ?? '')?.[1] ?? '').split(',').map((k) => k.trim()).filter(Boolean);
+        return send(res, 400, { errorMessages: keys.map((k) => `The issue key '${k}' for field 'key' is invalid.`) });
+      }
+    }
     if (auth === 'none') return send(res, 401, { errorMessages: ['You are not authenticated. Authentication required to perform this operation.'] });
     if (method !== 'GET' && origin && /^chrome-extension:/.test(origin)) {
       res.writeHead(403, { 'content-type': 'text/plain' });
@@ -167,6 +191,7 @@ export function startMockJira(mode: 'cloud' | 'dc', opts: { port?: number; host?
       if (f.summary?.length > 255) errors.summary = '요약은 255자까지';
       if (mode === 'cloud' && f.description && typeof f.description !== 'object') errors.description = 'Operation value must be an Atlassian Document';
       if (mode === 'dc' && f.description && typeof f.description !== 'string') errors.description = 'Operation value must be a string';
+      if (f.labels && flags.rejectLabels) errors.labels = "Field 'labels' cannot be set. It is not on the appropriate screen, or unknown.";
       if (f.labels && p && !p.labels) errors.labels = "Field 'labels' cannot be set. It is not on the appropriate screen, or unknown.";
       if (f.labels && f.labels.some((l: string) => /\s/.test(l))) errors.labels = '라벨에 빈칸';
       if (f.parent) {
@@ -197,6 +222,9 @@ export function startMockJira(mode: 'cloud' | 'dc', opts: { port?: number; host?
           return res.end('XSRF check failed');
         }
         const raw = await read(req);
+        if (flags.attachDelay) await later(flags.attachDelay);
+        if (flags.attach401After >= 0 && attachTaken >= flags.attach401After) return send(res, 401, { errorMessages: ['You are not authenticated.'] });
+        if (flags.attachStatus) return send(res, flags.attachStatus, { errorMessages: [`첨부 거절 (${flags.attachStatus})`] });
         const ct = req.headers['content-type'] ?? '';
         const boundary = /boundary=(.+)$/.exec(ct)?.[1];
         if (!boundary) return send(res, 400, { errorMessages: ['multipart 가 아님'] });
@@ -212,11 +240,13 @@ export function startMockJira(mode: 'cloud' | 'dc', opts: { port?: number; host?
         }
         if (out.some((a) => a.size > flags.maxAttach)) return send(res, 413, { errorMessages: ['The file is too large'] });
         i.attachments.push(...out);
+        attachTaken += out.length;
         return send(res, 200, out.map((a, k) => ({ id: String(k), filename: a.name, size: a.size, mimeType: a.type })));
       }
-      if (sub === '/transitions' && method === 'GET') return send(res, 200, { transitions: TRANSITIONS.filter((t) => t.to.name !== i.status) });
+      if (sub === '/transitions' && method === 'GET') return send(res, 200, { transitions: TRANSITIONS.filter((t) => t.to.name !== i.status && !(flags.noDone && t.to.statusCategory.key === 'done')) });
       if (sub === '/transitions' && method === 'POST') {
         const b = JSON.parse((await read(req)).toString('utf8'));
+        if (flags.transitionStatus) return send(res, flags.transitionStatus, { errorMessages: [], errors: { resolution: 'Resolution is required.' } });
         const t = TRANSITIONS.find((q) => q.id === b.transition?.id);
         if (!t) return send(res, 400, { errorMessages: ['전환이 없습니다'] });
         i.status = t.to.name;
@@ -224,6 +254,8 @@ export function startMockJira(mode: 'cloud' | 'dc', opts: { port?: number; host?
       }
       if (sub === '/comment' && method === 'POST') {
         const b = JSON.parse((await read(req)).toString('utf8'));
+        if (flags.commentDelay) await later(flags.commentDelay);
+        if (flags.commentStatus) return send(res, flags.commentStatus, { errorMessages: ['Comment body is invalid.'] });
         if (mode === 'cloud' && typeof b.body !== 'object') return send(res, 400, { errorMessages: ['Comment body must be ADF'] });
         if (mode === 'dc' && typeof b.body !== 'string') return send(res, 400, { errorMessages: ['Comment body must be a string'] });
         const c = { id: String(++cseq), author: '홍길동', created: new Date().toISOString(), body: b.body };
@@ -235,8 +267,13 @@ export function startMockJira(mode: 'cloud' | 'dc', opts: { port?: number; host?
       const jql = u.searchParams.get('jql') ?? '';
       const keys = (/key in \(([^)]*)\)/.exec(jql)?.[1] ?? '').split(',').map((k) => k.trim()).filter(Boolean);
       const missing = keys.filter((k) => !issues.has(k));
-      if (missing.length) return send(res, 400, { errorMessages: [`The issue key '${missing[0]}' for field 'key' is invalid.`] });
-      return send(res, 200, { issues: keys.map((k) => issueJson(issues.get(k)!, u.searchParams.get('fields') ?? undefined)), ...(mode === 'dc' ? { total: keys.length } : { isLast: true }) });
+      if (missing.length) return send(res, 400, { errorMessages: missing.map((k) => `The issue key '${k}' for field 'key' is invalid.`) });
+      const max = Math.min(100, Number(u.searchParams.get('maxResults') ?? 50) || 50);
+      const page = keys.slice(0, max);
+      // 지금 모습으로 만들어 두고 늦게 보낸다 — 그 사이 바뀐 것은 들어가지 않는다 (동기화 경합 시험)
+      const body = { issues: page.map((k) => issueJson(issues.get(k)!, u.searchParams.get('fields') ?? undefined)), ...(mode === 'dc' ? { total: keys.length, maxResults: max } : { isLast: page.length === keys.length }) };
+      if (flags.searchDelay) await later(flags.searchDelay);
+      return send(res, 200, JSON.parse(JSON.stringify(body)));
     }
     return send(res, 404, { errorMessages: [`가짜 Jira 에 없는 것: ${method} ${rest}`] });
   });
