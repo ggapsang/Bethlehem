@@ -282,9 +282,12 @@ async function onCommand(cmd: string, tab?: chrome.tabs.Tab): Promise<void> {
     // 켠 사이트여도 살아 있는 content script 가 없을 수 있다(↻ 뒤 · 켜기 전에 연 탭) — 넣고 나서 켠다
     const ready = (await sites()).includes(origin) ? await inject(tab.id) : await enableSite(origin, tab.id);
     if (!ready) return; // inject · enableSite 가 원인을 남겼다
-    await toTab(tab.id, { t: 'picker', on: true });
+    // 켜고 끄기 — 패널 피커 단추와 같다. 켜져 있으면 끈다
+    const was = (await toTab(tab.id, { t: 'state' })) as { picker?: boolean } | null;
+    const on = was?.picker !== true;
+    await toTab(tab.id, { t: 'picker', on });
     const st = (await toTab(tab.id, { t: 'state' })) as { picker?: boolean } | null;
-    if (!st?.picker) warn('피커 단축키 — 피커가 켜지지 않았다', { tabId: tab.id, url: tab.url, state: st });
+    if ((st?.picker === true) !== on) warn(`피커 단축키 — 피커가 ${on ? '켜지지' : '꺼지지'} 않았다`, { tabId: tab.id, url: tab.url, before: was?.picker ?? null, state: st });
   }
 }
 
@@ -690,6 +693,8 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
     case 'capture':
       if (!sender.tab) return null;
       return capture(sender.tab.windowId);
+    case 'pickerState':
+      return true; // 패널이 같은 방송을 받아 단추를 바꾼다 — 여기서는 받았다고만
     case 'save':
       return save(m.draft);
     case 'screen': {

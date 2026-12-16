@@ -2,7 +2,8 @@
 /* 테라리움 확장 — 페이지 위 (content script, 격리된 세계)
  *
  * 테라리움을 켠 사이트에만 들어간다. 하는 일:
- *   - 고르기: Alt+클릭 = 요소, Alt+드래그 = 영역. 피커를 켜면(Alt+Shift+C) Alt 없이. 고르는 동안 사이트는 클릭을 받지 않는다
+ *   - 고르기: Alt+클릭 = 요소, Alt+드래그 = 영역. 피커를 켜면(패널 피커 단추 · Alt+Shift+C — 다시 누르거나 Esc 로 끈다) Alt 없이.
+ *     고르는 동안 사이트는 클릭을 받지 않는다. 피커가 켜져 있어도 페이지에는 마우스를 댄 요소의 박스만 그린다(켜짐 표시는 패널 단추)
  *   - 고르면 보이는 영역을 찍고(service worker 의 captureVisibleTab — 크롬이 막으면 페이지를 직접 그린다, shot.ts), 대상 옆 작성 창 → 저장
  *   - 마커: 지문(core/fingerprint)으로 요소를 다시 찾아 붙인다 — 새로고침 · 다시 방문해도
  *   - 녹화 중: 마커 · 창을 숨기고 커서 · 클릭 · 키를 그린다(탭 녹화에 함께 찍힌다)
@@ -39,13 +40,12 @@ const alive = () => {
 const host = document.createElement('terrarium-ext');
 host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none;display:block';
 const root = host.attachShadow({ mode: 'closed' });
-root.innerHTML = `<style>${css}</style><div class="layer"><div class="box hover"></div><div class="box drag"></div><div class="box sel"></div><div class="marks"></div><div class="hint">피커</div></div>`;
+root.innerHTML = `<style>${css}</style><div class="layer"><div class="box hover"></div><div class="box drag"></div><div class="box sel"></div><div class="marks"></div></div>`;
 const layer = root.querySelector('.layer') as HTMLElement;
 const hoverBox = root.querySelector('.box.hover') as HTMLElement;
 const dragBox = root.querySelector('.box.drag') as HTMLElement;
 const selBox = root.querySelector('.box.sel') as HTMLElement;
 const marks = root.querySelector('.marks') as HTMLElement;
-const hint = root.querySelector('.hint') as HTMLElement;
 document.documentElement.append(host);
 
 const isOurs = (e: Event) => e.composedPath().includes(host);
@@ -107,9 +107,18 @@ let keysOn = false;
 const altPick = (e: MouseEvent) => e.altKey && keysOn;
 
 function setPicker(on: boolean): void {
+  const was = picker;
   picker = on;
-  hint.style.display = on ? 'block' : 'none';
   if (!on) showBox(hoverBox, null);
+  if (was !== on) tellPicker(on);
+}
+/** 피커가 켜지고 꺼짐을 알린다 — 패널의 피커 단추가 따른다(켜짐 표시는 패널 단추뿐). service worker 가 받아 답하므로 패널이 닫혀 있어도 실패가 아니다 */
+function tellPicker(on: boolean): void {
+  // 확장을 다시 불러와 끊긴 옛 content script — 알릴 곳이 없다(새 패널은 열 때 상태를 묻는다)
+  if (!alive()) return void console.info('테라리움: 피커 상태 — 확장이 다시 불러와져 알리지 않는다', { on });
+  void ask<boolean>({ t: 'pickerState', on }).then((r) => {
+    if (failed(r)) console.warn('테라리움: 피커 상태를 패널에 알리지 못했다', { on, url: location.href, error: r.error });
+  });
 }
 
 const block = (e: Event) => {
@@ -659,6 +668,9 @@ addEventListener('selectstart', onSelect, opts);
 addEventListener('dragstart', onSelect, opts);
 addEventListener('scroll', schedule, { capture: true, passive: true });
 addEventListener('resize', schedule);
+// 페이지를 떠난다(이동 · 새로고침 · 닫기) — 피커도 함께 꺼진다. 패널 단추가 바로 따르게 알린다
+const onHide = () => setPicker(false);
+addEventListener('pagehide', onHide);
 
 /* ── 키보드 단축키 멈춤 — 설정(패널)에서 바꾸면 열린 탭 모두 바로 따른다 ── */
 function setKeys(on: boolean): void {
@@ -717,7 +729,7 @@ function popState(): { fields: string[]; buttons: { text: string; x: number; y: 
 
 const onMsg = (m: ToContent, _s: unknown, reply: (r: unknown) => void) => {
   // 지금 상태 — 패널 · 스모크가 묻는다 (보이는 마커 수 · 피커 · 녹화)
-  if (m.t === 'state') return void reply({ page, comments: list.length, markers: [...markEls.values()].filter((e) => e.style.display === 'flex').length, picker, rec: !!rec, keys: keysOn, hover: hoverBox.style.display === 'block', drag: dragBox.style.display === 'block', pop: !!pop, pops: layer.querySelectorAll('.pop').length, vw: innerWidth, vh: innerHeight, dpr: devicePixelRatio, ...popState() });
+  if (m.t === 'state') return void reply({ page, comments: list.length, markers: [...markEls.values()].filter((e) => e.style.display === 'flex').length, picker, rec: !!rec, keys: keysOn, hover: hoverBox.style.display === 'block', drag: dragBox.style.display === 'block', pop: !!pop, pops: layer.querySelectorAll('.pop').length, layer: Array.from(layer.children, (c) => c.className), vw: innerWidth, vh: innerHeight, dpr: devicePixelRatio, ...popState() });
   if (m.t === 'select') {
     select(m.id);
     return void reply(true);
@@ -748,6 +760,7 @@ const timer = setInterval(() => {
 }, 500);
 
 function off(): void {
+  setPicker(false); // 켜져 있었으면 패널 단추에 꺼짐을 알린다 (사이트 끄기 · 다시 넣기)
   clearInterval(timer);
   removeEventListener('pointerdown', onPointerDown, opts);
   removeEventListener('pointermove', onPointerMove, opts);
@@ -759,6 +772,7 @@ function off(): void {
   removeEventListener('dragstart', onSelect, opts);
   removeEventListener('scroll', schedule, { capture: true });
   removeEventListener('resize', schedule);
+  removeEventListener('pagehide', onHide);
   try {
     chrome.runtime.onMessage.removeListener(onMsg);
     chrome.storage.onChanged.removeListener(onStore);

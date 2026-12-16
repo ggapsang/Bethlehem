@@ -139,6 +139,8 @@ export async function sha256(bytes: ArrayBuffer | Uint8Array): Promise<string> {
 /** content script · 패널 → service worker */
 export type ToWorker =
   | { t: 'capture' }
+  /** 페이지(맨 위 프레임)의 피커가 켜지고 꺼졌다 — 패널이 단추를 따른다. service worker 는 받았다고만 답한다(패널이 닫혀 있어도 보내기가 실패하지 않게) */
+  | { t: 'pickerState'; on: boolean }
   | { t: 'save'; draft: Draft }
   | { t: 'screen'; tabId: number; title?: string; body: string; group?: string; images?: ImageRef[] }
   | { t: 'list'; page: string }

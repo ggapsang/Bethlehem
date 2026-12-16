@@ -205,6 +205,7 @@ function swapList(out: HTMLElement[]): void {
 async function render(): Promise<void> {
   const my = ++seq;
   [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  void syncPick(); // 탭 바꿈 · 이동 · 새로고침 · 사이트 켜고 끄기 · 패널을 연 때 — 피커 단추를 그 탭의 피커 상태로
   s = await settings();
   await loadJira();
   const url = tab?.url ?? '';
@@ -1154,6 +1155,52 @@ function enableHere(): { origin: string; tabId: number; enable: () => Promise<tr
   };
   return { origin, tabId, enable };
 }
+/* 피커 단추 — 켜고 끄기. 상태의 기준은 페이지의 content script: 켜지고 꺼질 때 알려 오고(pickerState), 탭이 바뀌면 묻는다.
+ * 켜짐은 단추에만 보인다(색으로 채움 · aria-pressed) — 페이지에는 따로 그리지 않는다 */
+let pickOn = false;
+/** 묻고 있는 차례 — 알림이 오면 늘려 앞서 물은 답(더 옛 상태)을 버린다 */
+let pickAsk = 0;
+function showPick(on: boolean): void {
+  pickOn = on;
+  const b = $('pick');
+  b.classList.toggle('is-on', on);
+  b.setAttribute('aria-pressed', String(on));
+  b.title = on ? '피커 끄기 (Alt+Shift+C · Esc)' : '피커 (Alt+Shift+C)';
+}
+showPick(false);
+/** content script 가 없다 — 켜지 않은 사이트 · 아직 들어가지 않은 탭. 피커가 꺼져 있는 것이지 실패가 아니다 */
+const noReceiver = (e: unknown) => /Receiving end does not exist|Could not establish connection/i.test((e as Error)?.message ?? '');
+/** 지금 탭의 피커 상태를 물어 단추를 맞춘다 */
+async function syncPick(): Promise<void> {
+  const my = ++pickAsk;
+  const t = tab;
+  let on = false;
+  if (t?.id != null && isWeb(t.url ?? '')) {
+    try {
+      const st = (await chrome.tabs.sendMessage(t.id, { t: 'state' } satisfies ToContent, { frameId: 0 })) as { picker?: boolean } | undefined;
+      on = st?.picker === true;
+    } catch (e) {
+      if (!noReceiver(e)) warn('피커 상태를 읽지 못함 — 꺼진 것으로 보인다', t.id, t.url ?? '', e);
+    }
+  }
+  if (my === pickAsk && tab?.id === t?.id) showPick(on);
+}
+/** 피커 끄기 — 받는 것이 없으면 이미 꺼진 것. 끈 뒤 상태를 다시 물어 단추를 맞춘다 */
+async function pickerOff(): Promise<void> {
+  const t = tab;
+  if (t?.id != null) {
+    try {
+      await chrome.tabs.sendMessage(t.id, { t: 'picker', on: false } satisfies ToContent, { frameId: 0 });
+    } catch (e) {
+      if (!noReceiver(e)) warn('피커 끄기 — 페이지에 보내지 못함', t.id, t.url ?? '', e);
+    }
+  }
+  await syncPick();
+  if (pickOn) {
+    warn('피커 끄기 — 끈 뒤에도 켜져 있다', t?.id ?? null, t?.url ?? '');
+    say('피커를 끄지 못했습니다', true);
+  }
+}
 /** 피커 켜기 — 페이지(맨 위 프레임)의 content script 에. 켠 뒤 상태를 다시 물어 정말 켜졌는지 본다 */
 /** 못 켰으면 그 까닭(받는 content script 가 없다 · 켰는데 상태가 꺼져 있다) */
 const pickerOn = async (): Promise<true | string> => {
@@ -1162,13 +1209,20 @@ const pickerOn = async (): Promise<true | string> => {
   try {
     await chrome.tabs.sendMessage(id, { t: 'picker', on: true } satisfies ToContent, { frameId: 0 });
     const st = (await chrome.tabs.sendMessage(id, { t: 'state' } satisfies ToContent, { frameId: 0 })) as { picker?: boolean } | undefined;
-    return st?.picker === true ? true : `켠 뒤 상태 ${JSON.stringify(st ?? null)}`;
+    if (st?.picker !== true) return `켠 뒤 상태 ${JSON.stringify(st ?? null)}`;
+    if (tab?.id === id) {
+      pickAsk++;
+      showPick(true);
+    }
+    return true;
   } catch (e) {
     return `${(e as Error).name}: ${(e as Error).message}`;
   }
 };
 $('pick').onclick = async () => {
   say('');
+  // 켜져 있으면 끈다 — 다시 누르면 꺼지는 단추
+  if (pickOn) return pickerOff();
   const req = enableHere();
   if (!req) return say('이 탭에서는 피커를 켤 수 없습니다', true);
   try {
@@ -1191,9 +1245,11 @@ $('pick').onclick = async () => {
     }
     warn('피커 — 넣은 뒤에도 켜지지 않음', req.origin, req.tabId, last);
     say('피커를 켜지 못했습니다', true);
+    await syncPick();
   } catch (e) {
     warn('피커', e);
     say(`피커를 켜지 못했습니다 — ${(e as Error).message}`, true);
+    await syncPick();
   }
 };
 
@@ -1480,9 +1536,14 @@ async function saveLink(saveAs: boolean): Promise<void> {
 }
 
 /* ── 바뀜 따라가기 ────────────────────────────────────────────────── */
-chrome.runtime.onMessage.addListener((m: { t: string; rec?: RecState }) => {
+chrome.runtime.onMessage.addListener((m: { t: string; rec?: RecState; on?: boolean }, sender: chrome.runtime.MessageSender) => {
   if (m.t === 'changed') void render();
   if (m.t === 'rec' && m.rec) showRec(m.rec);
+  // 페이지의 피커가 켜지고 꺼졌다(Esc · 고르기 끝 · 단축키 · 녹화 · 떠남) — 지금 탭의 맨 위 프레임 것만
+  if (m.t === 'pickerState' && sender.tab?.id != null && sender.tab.id === tab?.id && sender.frameId === 0) {
+    pickAsk++;
+    showPick(m.on === true);
+  }
 });
 chrome.tabs.onActivated.addListener(() => void render());
 // 켠 사이트가 바뀌면(아이콘 · 메뉴 · 단축키 · 다른 창의 패널) 켤까요 줄도 따른다
