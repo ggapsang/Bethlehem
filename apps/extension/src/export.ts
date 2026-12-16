@@ -18,6 +18,7 @@ import {
   type Screen,
 } from '@core';
 import { getBlob } from './db';
+import { isRef } from './shared';
 
 /** 확장에 저장된 Comment — 문서의 Annotation 에 페이지 · 주소 · 그룹(home)을 더한 것 */
 export type LinkComment = Annotation & { page: string; url: string; pageTitle?: string; home?: string };
@@ -99,6 +100,12 @@ function toAnnotation(c: LinkComment, group?: string, author?: string): Annotati
   delete a.project;
   delete a.manual;
   delete a.group;
+  // 저장되지 않은 그림 · 영상 자리(sha 없음)는 문서에 넣지 않는다 — 넣으면 묶을 블롭이 없어 저장이 막힌다
+  if (a.shot && !isRef(a.shot)) delete a.shot;
+  if (a.clips) a.clips = a.clips.filter(isRef);
+  if (a.images) a.images = a.images.filter(isRef);
+  if (a.clips && !a.clips.length) delete a.clips;
+  if (a.images && !a.images.length) delete a.images;
   // Jira — 문서에는 이슈 키 · 주소 · 사이트 · 보낸 시각 · 상태만 (확장의 동기화 표시는 걷는다)
   if (c.jira) {
     const { key, url, site, sentAt, status } = c.jira;

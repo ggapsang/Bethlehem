@@ -62,8 +62,10 @@ export const extMemoSpecs: Spec[] = [
 
       // 예전 자유 노트 하나 (IndexedDB 'terrarium' · notes)
       await p.evaluate(async ([page]) => {
+        // 확장이 먼저 열어(시작할 때 고치기 등) 더 높은 판이면 그 판으로 — 낮은 판으로 열면 VersionError
+        const have = (await indexedDB.databases()).find((d) => d.name === 'terrarium')?.version ?? 0;
         const db: IDBDatabase = await new Promise((ok, fail) => {
-          const r = indexedDB.open('terrarium', 2);
+          const r = indexedDB.open('terrarium', Math.max(2, have));
           r.onupgradeneeded = (ev) => {
             if (ev.oldVersion < 1) {
               const c = r.result.createObjectStore('comments', { keyPath: 'id' });

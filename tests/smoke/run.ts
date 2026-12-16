@@ -22,11 +22,12 @@ import { docSpecs } from './doc.spec';
 import { extJiraSpecs } from './ext-jira.spec';
 import { extMemoSpecs } from './ext-memos.spec';
 import { extUndoSpecs } from './ext-undo.spec';
+import { extRefsSpecs } from './ext-refs.spec';
 import { extSpecs } from './ext.spec';
 import { menuSpecs } from './menu.spec';
 import { OUT, SITE, closeBrowser, inSpec, results, type Spec } from './lib';
 
-const all: Spec[] = [...docSpecs, ...appSpecs, ...extSpecs, ...menuSpecs, ...extMemoSpecs, ...extJiraSpecs, ...extUndoSpecs];
+const all: Spec[] = [...docSpecs, ...appSpecs, ...extSpecs, ...menuSpecs, ...extMemoSpecs, ...extJiraSpecs, ...extUndoSpecs, ...extRefsSpecs];
 const args = process.argv.slice(2);
 
 function changedFiles(): string[] {

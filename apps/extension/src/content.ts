@@ -10,7 +10,7 @@
  */
 import { fingerprint, resolve, stillMatches, styleProps, trailOf, type Region } from '@core';
 import { imageField, imagesView } from './attach';
-import { CHECK_OFF, CHECK_ON, showDoneOf } from './shared';
+import { CHECK_OFF, CHECK_ON, showDoneOf, isRef } from './shared';
 import css from './content.css?inline';
 import { pageKey, type Draft, type ExtComment, type ToContent, type ToWorker } from './shared';
 
@@ -224,7 +224,10 @@ async function compose(target: Element, region?: Region): Promise<void> {
   // 찍는 동안 오버레이는 숨긴다 — 그림에 고르기 박스 · 마커가 들어가지 않게
   host.style.visibility = 'hidden';
   await nextPaint();
-  const shot = await send<{ sha: string; w: number; h: number } | null>({ t: 'capture' }).catch(() => null);
+  const got = await send<{ sha: string; w: number; h: number } | { error: string } | null>({ t: 'capture' }).catch(() => null);
+  // 크롬이 찍기를 거절하면 { error } 가 온다 — 그림이 아니므로 찍은 화면 없이 단다
+  const shot = isRef(got) && 'w' in got ? got : null;
+  if (!shot) console.warn('테라리움: 화면을 찍지 못했다 — 찍은 화면 없이 단다', got && 'error' in got ? got.error : got);
   host.style.visibility = '';
   showBox(selBox, r);
   const box = { x: r.left / innerWidth, y: r.top / innerHeight, w: r.width / innerWidth, h: r.height / innerHeight };

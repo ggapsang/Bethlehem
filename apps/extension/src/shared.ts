@@ -116,6 +116,12 @@ export function shortUrl(url: string): string {
   }
 }
 
+/** 저장된 그림 · 영상을 가리키는 것인가 — sha 가 있어야 한다 (실패 응답 { error } 같은 것은 아니다) */
+export const isRef = <T>(x: T | null | undefined): x is T & { sha: string } => {
+  const o = x as unknown as { sha?: unknown; error?: unknown } | null | undefined;
+  return !!o && typeof o === 'object' && typeof o.sha === 'string' && !!o.sha && !('error' in o);
+};
+
 export async function sha256(bytes: ArrayBuffer | Uint8Array): Promise<string> {
   const d = await crypto.subtle.digest('SHA-256', bytes as BufferSource);
   return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, '0')).join('');

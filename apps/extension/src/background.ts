@@ -8,7 +8,7 @@ import { addReply, asError, baseForSite, checkMap, hooks as jiraHooks, meta, ope
 import { initSiteMenu } from './menu';
 import { takeChunks } from './recdb';
 import { allComments, commentsOf, commentsOfSite, deleteComment, getBlob, getComment, getNote, putBlob, putComment } from './db';
-import { originOf, pageKey, sameSite, settings, sha256, subtree, type Draft, type ExtComment, type Group, type RecDisplay, type RecState, type ToContent, type ToOffscreen, type ToWorker } from './shared';
+import { isRef, originOf, pageKey, sameSite, settings, sha256, subtree, type Draft, type ExtComment, type Group, type RecDisplay, type RecState, type ToContent, type ToOffscreen, type ToWorker } from './shared';
 import { recordDone, recordRemove, undo } from './undo';
 
 const SCRIPT_ID = 'terrarium-sites';
@@ -120,6 +120,29 @@ initSiteMenu({
 });
 chrome.runtime.onInstalled.addListener(syncQuiet);
 chrome.runtime.onStartup.addListener(syncQuiet);
+
+/** 깨진 그림 · 영상 자리를 걷는다 — 예전에 크롬이 찍기를 거절했을 때 { error } 가 찍은 화면 자리에 들어갔다.
+ * Comment 의 글 · 다른 그림은 그대로 두고, sha 없는 자리만 뺀다 */
+export async function repairRefs(): Promise<number> {
+  let n = 0;
+  for (const c of await allComments()) {
+    const clips = (c.clips ?? []).filter(isRef);
+    const images = (c.images ?? []).filter(isRef);
+    const badShot = c.shot !== undefined && !isRef(c.shot);
+    if (!badShot && clips.length === (c.clips ?? []).length && images.length === (c.images ?? []).length) continue;
+    const next: ExtComment = { ...c };
+    if (badShot) delete next.shot;
+    if (c.clips) { if (clips.length) next.clips = clips; else delete next.clips; }
+    if (c.images) { if (images.length) next.images = images; else delete next.images; }
+    await putComment(next);
+    console.warn('테라리움: 깨진 그림 · 영상 자리를 걷었다', c.id, { shot: c.shot, clips: c.clips, images: c.images });
+    n++;
+  }
+  return n;
+}
+const repairQuiet = () => void repairRefs().catch((e: Error) => console.warn('테라리움: 그림 자리 고치기', e.message));
+chrome.runtime.onInstalled.addListener(repairQuiet);
+chrome.runtime.onStartup.addListener(repairQuiet);
 chrome.permissions.onAdded.addListener(syncQuiet);
 chrome.permissions.onRemoved.addListener(syncQuiet);
 
@@ -214,6 +237,11 @@ async function removeGroup(id: string): Promise<void> {
 
 async function save(d: Draft): Promise<ExtComment> {
   const now = new Date().toISOString();
+  // 그림 · 영상은 저장된 것(sha)만 — 실패 응답이 섞여 들어오면 저장 · 내보내기가 막힌다
+  const clips = (d.clips ?? []).filter(isRef);
+  const images = (d.images ?? []).filter(isRef);
+  if ((d.shot && !isRef(d.shot)) || clips.length !== (d.clips?.length ?? 0) || images.length !== (d.images?.length ?? 0))
+    console.warn('테라리움: 저장되지 않은 그림 · 영상 자리를 뺐다', { shot: d.shot, clips: d.clips, images: d.images });
   const group = d.group && (await settings()).groups.some((g) => g.id === d.group && sameSite(g.page, d.page)) ? d.group : undefined;
   const c: ExtComment = {
     id: crypto.randomUUID(),
@@ -221,9 +249,9 @@ async function save(d: Draft): Promise<ExtComment> {
     ...(d.anchor ? { anchor: d.anchor } : {}),
     ...(d.title ? { title: d.title } : {}),
     body: d.body,
-    ...(d.shot ? { shot: d.shot } : {}),
-    ...(d.clips?.length ? { clips: d.clips } : {}),
-    ...(d.images?.length ? { images: d.images } : {}),
+    ...(isRef(d.shot) ? { shot: d.shot } : {}),
+    ...(clips.length ? { clips } : {}),
+    ...(images.length ? { images } : {}),
     author: '',
     createdAt: now,
     updatedAt: now,
@@ -420,6 +448,7 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
         else if (v) next.title = v;
         else delete next.title;
       }
+      if (m.images) m.images = m.images.filter(isRef);
       if (m.images && !sameImages(m.images, c.images)) {
         next.history.push({ at, by, field: 'images', from: (c.images ?? []).map((i) => i.sha), to: m.images.map((i) => i.sha) });
         if (m.images.length) next.images = m.images;
@@ -529,4 +558,4 @@ chrome.runtime.onMessage.addListener((m: ToWorker & { to?: string }, sender, rep
 });
 
 /* 테스트(스모크)가 service worker 에서 부른다 — 아이콘 · 단축키를 누를 수 없으므로 */
-Object.assign(self, { __terr: { enableSite, disableSite, toggleRec, sites, list: commentsOf, all: allComments, note: getNote, settings, addGroup, placeGroup, save, putBlob, get: getComment, jiraSync, jiraSent: sentComments } });
+Object.assign(self, { __terr: { repairRefs, enableSite, disableSite, toggleRec, sites, list: commentsOf, all: allComments, note: getNote, settings, addGroup, placeGroup, save, putBlob, get: getComment, jiraSync, jiraSent: sentComments } });

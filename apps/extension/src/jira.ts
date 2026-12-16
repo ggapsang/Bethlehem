@@ -12,7 +12,7 @@
  * 실패는 Comment 를 막지 않는다 — 고친 것 · 완료 · 답글은 표시를 남겨 다음 동기화 때 다시 넣는다. 막힌 이유는 패널에 한 줄(jiraErr). */
 import type { Reply } from '@core';
 import { allComments, commentsOfSite, getBlob, getComment, putComment } from './db';
-import { groupPath, jiraBase, jiraStore, jiraTokens, mapReady, originOf, setJiraStore, settings, subtree, type ExtComment, type ExtJira, type Group, type JiraErr, type JiraGroupIssue, type JiraMap } from './shared';
+import { isRef, groupPath, jiraBase, jiraStore, jiraTokens, mapReady, originOf, setJiraStore, settings, subtree, type ExtComment, type ExtJira, type Group, type JiraErr, type JiraGroupIssue, type JiraMap } from './shared';
 
 type Deploy = 'Cloud' | 'Server';
 
@@ -295,6 +295,7 @@ interface Att {
 }
 /** 찍은 화면 위에 고른 영역 — 내보낸 문서와 같은 붉은 3px 상자, 바깥은 조금 어둡게 */
 async function boxedShot(shot: NonNullable<ExtComment['shot']>): Promise<Blob | null> {
+  if (!isRef(shot)) return null;
   const b = await getBlob(shot.sha);
   if (!b) return null;
   if (!shot.box) return b.data;
