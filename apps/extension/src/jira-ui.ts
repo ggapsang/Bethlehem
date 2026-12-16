@@ -6,6 +6,7 @@
  *   - 동기화(완료 ↔ 상태 · 댓글 ↔ 답글)는 패널이 보일 때 — 사이트가 바뀔 때와 60초마다. 막히면 패널에 한 줄
  * 권한 묻기(Jira 호스트)는 누른 클릭 안에서 await 앞에 부른다. 실제 요청은 service worker(jira.ts) 가 한다 */
 import { srcOf } from './attach';
+import { drawKeys } from './keys-ui';
 import { jiraBase, jiraStore, jiraTokens, mapReady, originOf, setJiraStore, subtree, type ExtComment, type Group, type JiraErr, type JiraMap, type JiraStore, type JiraToken, type ToWorker } from './shared';
 
 export interface JiraCtx {
@@ -299,8 +300,10 @@ async function drawSheet(): Promise<void> {
   x.title = '닫기 (Esc)';
   x.setAttribute('aria-label', '닫기');
   x.onclick = closeSheet;
-  head.append(el('span', 'sheet-title', '설정'), el('span', 'sheet-sub', '사이트별 Jira 연결'), el('span', 'grow'), x);
+  head.append(el('span', 'sheet-title', '설정'), el('span', 'grow'), x);
   const body = el('div', 'sheet-body');
+  // 키보드 단축키(keys-ui.ts) — 맨 위, Jira 와 선으로 나눈다. Jira 연결을 채우려고 연 창(보내기)에는 넣지 않는다
+  if (!pending) body.append(drawKeys(), el('hr', 'sheet-sep'));
   if (pending) {
     const msg = el('div', 'sheet-msg');
     msg.append(el('b', '', hostOf(pending.site)), document.createTextNode(` 은 Jira 연결이 없습니다. 아래 줄을 채우면 ${pending.batch ? `고른 Comment ${pending.batch.ids.length}개를` : `Comment ${pending.no} 을`} 이어서 보냅니다.`));

@@ -310,3 +310,28 @@ export async function setShowDone(key: string, on: boolean): Promise<void> {
   if (on) all[site] = true;
   await chrome.storage.local.set({ showDone: all });
 }
+
+/* 키보드 단축키 — 사이트(origin)마다 멈춘다 (chrome.storage.local keysOff: 멈춘 사이트 목록, 없으면 모두 켬).
+ * 멈추면 페이지에서 Alt+클릭 · Alt+드래그 · Alt 박스 · Alt 를 뗄 때 막기가 없다. 마우스(패널 피커 단추) · 테라리움 창 안의 키 · 열린 창의 Esc 는 그대로 */
+/** 저장된 값을 읽는다 — 목록이 아니거나 사이트 주소가 아닌 칸은 버리고 경고한다(버린 만큼 켠 것으로) */
+export function keysOffOf(v: unknown): string[] {
+  if (v == null) return [];
+  if (!Array.isArray(v)) {
+    console.warn('테라리움: 키보드 단축키 설정(keysOff)이 목록이 아니다 — 모든 사이트를 켠 것으로 읽는다', v);
+    return [];
+  }
+  const ok = v.filter((x): x is string => typeof x === 'string' && originOf(x) === x);
+  if (ok.length !== v.length) console.warn('테라리움: 키보드 단축키 설정(keysOff)에 사이트 주소가 아닌 칸이 있다 — 그 칸은 버린다', v.filter((x) => !ok.includes(x as string)));
+  return [...new Set(ok)];
+}
+export async function keysOff(): Promise<string[]> {
+  const r = await chrome.storage.local.get('keysOff');
+  return keysOffOf(r.keysOff);
+}
+/** 그 사이트의 키보드 단축키를 멈추거나(off) 다시 켠다 — 바뀐 목록 */
+export async function setKeysOff(site: string, off: boolean): Promise<string[]> {
+  const list = (await keysOff()).filter((s) => s !== site);
+  if (off) list.push(site);
+  await chrome.storage.local.set({ keysOff: list });
+  return list;
+}

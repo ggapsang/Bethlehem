@@ -235,6 +235,23 @@ video { display: block; width: 100%; border-radius: var(--r-in); background: #00
 .state.wait { color: var(--text-2); font-weight: 500; }
 .add-site { display: block; width: 100%; border: 1px dashed rgba(20, 32, 26, .28); background: none; border-radius: var(--r); padding: 7px; font: 600 12px/18px var(--font); color: var(--accent); text-align: center; cursor: pointer; }
 .add-site:hover { background: var(--accent-soft); }
+/* 키보드 단축키 — 설정 창 맨 위, 사이트마다 켬/끔 (keys-ui.ts) */
+.keys { display: flex; flex-direction: column; gap: 6px; }
+.sec-lbl .btn.kcr { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; color: var(--text); }
+.btn.kcr svg { display: block; flex: none; color: var(--text-2); }
+.klist { background: var(--card, var(--bg)); border: 1px solid rgba(20, 32, 26, .14); border-radius: var(--r); overflow: hidden; }
+.krow { display: flex; align-items: center; gap: 6px; min-height: 34px; padding: 5px 8px 5px 10px; }
+.krow + .krow { border-top: 1px solid var(--border); }
+.krow.is-cur { background: var(--accent-soft); }
+.krow .site { font-weight: 700; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kstate { flex: none; font-size: 11.5px; font-weight: 600; color: var(--accent-ink); }
+.kstate.is-off { color: var(--text-2); font-weight: 500; }
+.kswitch { flex: none; position: relative; width: 32px; height: 18px; padding: 0; border: 0; border-radius: var(--r-round); background: color-mix(in srgb, var(--text) 24%, transparent); cursor: pointer; transition: background-color .15s; }
+.kswitch i { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #FFFFFF; box-shadow: 0 1px 2px rgba(0, 0, 0, .25); transition: transform .15s; }
+.kswitch.is-on { background: var(--accent); }
+.kswitch.is-on i { transform: translateX(14px); }
+.kswitch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sheet-sep { width: 100%; margin: 4px 0 2px; border: 0; border-top: 1px solid var(--border); }
 /* 보내기 확인 · 그룹 보내기 — body 에 붙인 fixed 작은 창 */
 .pop.jpop { position: fixed; left: 0; top: 0; z-index: 20; width: min(310px, calc(100vw - 8px)); overflow-y: auto; }
 .pop-h { display: flex; align-items: center; gap: 6px; padding: 8px 10px 0; font-weight: 700; font-size: 12.5px; line-height: 1.45; }

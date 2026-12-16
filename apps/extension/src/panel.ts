@@ -15,6 +15,7 @@ import { commentsOfSite, getBlob } from './db';
 import { exportLink, fileNameFor, lastVersion, recordVersion, versionOr } from './export';
 import { forgetHandle, getHandle, pickFile, picker, setHandle, writable, writeFile, type FileHandle } from './files';
 import { foldedOf, setFolded } from './fold';
+import { drawKeys, initKeys } from './keys-ui';
 import { cardButtons, closePop, groupButton, initJira, JIRA_VIS_OFF, JIRA_VIS_ON, jiraVisible, keyChip, loadJira, loadJiraVis, maybeSync, reanchorPop, sendMany, setJiraVis, type BatchHooks } from './jira-ui';
 import { flushMemos, foldMemos, memosOf, mountMemos } from './memos';
 import { arrange, layoutOf, orderOf, sameItem, setLayout, sortBy, type Item } from './order';
@@ -219,7 +220,10 @@ async function render(): Promise<void> {
     $('c-form').hidden = true;
     closeSave();
   }
-  page = next;
+  if (next !== page) {
+    page = next;
+    drawKeys(); // 설정 창의 지금 사이트 줄
+  }
   const list = page ? await commentsOfSite(page) : [];
   if (my !== seq) return;
 
@@ -1511,6 +1515,7 @@ chrome.storage.onChanged.addListener((ch, area) => {
 });
 
 /* ── Jira — 설정 창 · 보내기 · 동기화 (jira-ui.ts) ─────────────────── */
+initKeys({ site: () => page });
 initJira({ send, say, render, site: () => page, groups: groupsHere, comments: () => (page ? commentsOfSite(page) : Promise.resolve([])) });
 
 void call<RecState>({ t: 'recState' }, '녹화 상태 읽기').then((r) => 'error' in r || showRec(r.v));

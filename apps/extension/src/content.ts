@@ -6,12 +6,14 @@
  *   - 고르면 보이는 영역을 찍고(service worker 의 captureVisibleTab — 크롬이 막으면 페이지를 직접 그린다, shot.ts), 대상 옆 작성 창 → 저장
  *   - 마커: 지문(core/fingerprint)으로 요소를 다시 찾아 붙인다 — 새로고침 · 다시 방문해도
  *   - 녹화 중: 마커 · 창을 숨기고 커서 · 클릭 · 키를 그린다(탭 녹화에 함께 찍힌다)
+ *   - 키보드 단축키를 멈춘 사이트(설정 — chrome.storage.local keysOff): Alt 로 고르기 · Alt 박스 · Alt 를 뗄 때 막기가 없다 — 사이트의 Alt 는 그대로.
+ *     피커(패널 단추)로 고르기 · 테라리움 창 안의 키 · 열린 피커/창의 Esc 는 그대로
  * 그리는 것은 모두 닫힌 shadow root 안 — 사이트 CSS 와 섞이지 않는다.
  */
 import { fingerprint, resolve, stillMatches, styleProps, trailOf, type Region } from '@core';
 import { imageField, imagesView } from './attach';
 import { drawViewport, type Drawing } from './shot';
-import { CHECK_OFF, CHECK_ON, showDoneOf, isRef } from './shared';
+import { CHECK_OFF, CHECK_ON, keysOffOf, showDoneOf, isRef } from './shared';
 import css from './content.css?inline';
 import { pageKey, type Draft, type ExtComment, type ToContent, type ToWorker } from './shared';
 
@@ -98,6 +100,11 @@ let altUsed = false; // Alt 로 골랐다 — Alt 를 뗄 때 크롬 메뉴로 �
 let composing = false;
 /** 작성 창을 띄우려고 화면을 찍는 중 — 그동안 들어온 고르기(Alt+더블클릭의 두 번째 등)는 받지 않는다 */
 let shooting = false;
+/** 이 사이트에서 키보드 단축키(Alt+클릭 · Alt+드래그 · Alt 박스)를 쓴다 — 설정에서 멈추면 false.
+ *  설정을 읽기 전에는 쓰지 않는다(멈춘 사이트의 Alt 를 잠깐이라도 가로채지 않게), 읽지 못하면 켠다 */
+let keysOn = false;
+/** Alt 로 고르는가 — 키보드 단축키를 멈춘 사이트는 Alt 를 보지 않는다 */
+const altPick = (e: MouseEvent) => e.altKey && keysOn;
 
 function setPicker(on: boolean): void {
   picker = on;
@@ -111,11 +118,11 @@ const block = (e: Event) => {
 };
 
 function onDown(e: PointerEvent): void {
-  if (isOurs(e) || e.button !== 0 || !(e.altKey || picker) || rec) return;
+  if (isOurs(e) || e.button !== 0 || !(altPick(e) || picker) || rec) return;
   if (shooting) return void block(e); // 앞의 고르기가 아직 찍는 중 — 사이트로도 보내지 않고 새로 고르지도 않는다
   // 기본 동작은 두고(포커스가 페이지로 와야 Esc · 입력이 바로 된다) 사이트로만 보내지 않는다. 글자 선택 · 끌기는 아래에서 막는다
   e.stopImmediatePropagation();
-  if (e.altKey) altUsed = true;
+  if (altPick(e)) altUsed = true;
   closePop();
   gesture = { x: e.clientX, y: e.clientY, drag: false };
 }
@@ -132,7 +139,7 @@ function onMove(e: PointerEvent): void {
     }
     return;
   }
-  if ((e.altKey || picker) && !composing && !isOurs(e)) showBox(hoverBox, at(e.clientX, e.clientY).getBoundingClientRect());
+  if ((altPick(e) || picker) && !composing && !isOurs(e)) showBox(hoverBox, at(e.clientX, e.clientY).getBoundingClientRect());
   else showBox(hoverBox, null);
 }
 function onUp(e: PointerEvent): void {
@@ -177,7 +184,7 @@ function onKey(e: KeyboardEvent): void {
     }
     return;
   }
-  if (e.type === 'keyup' && e.key === 'Alt' && altUsed) {
+  if (e.type === 'keyup' && e.key === 'Alt' && altUsed && keysOn) {
     altUsed = false;
     e.preventDefault();
     return;
@@ -186,7 +193,7 @@ function onKey(e: KeyboardEvent): void {
     block(e);
     escape();
   }
-  if (e.type === 'keyup' && e.key === 'Alt' && !picker && !gesture) showBox(hoverBox, null);
+  if (e.type === 'keyup' && e.key === 'Alt' && !picker && !gesture && keysOn) showBox(hoverBox, null);
 }
 
 /* ── 작성 창 · 보기 창 ────────────────────────────────────────────── */
@@ -653,6 +660,38 @@ addEventListener('dragstart', onSelect, opts);
 addEventListener('scroll', schedule, { capture: true, passive: true });
 addEventListener('resize', schedule);
 
+/* ── 키보드 단축키 멈춤 — 설정(패널)에서 바꾸면 열린 탭 모두 바로 따른다 ── */
+function setKeys(on: boolean): void {
+  if (on === keysOn) return;
+  keysOn = on;
+  if (on) return;
+  // 멈춘 순간 Alt 를 쥐고 있었다 — Alt 로 띄운 박스 · 시작한 끌기를 걷는다(피커로 시작한 것은 그대로)
+  altUsed = false;
+  if (!picker) {
+    showBox(hoverBox, null);
+    if (gesture) {
+      gesture = null;
+      showBox(dragBox, null);
+    }
+  }
+}
+const keysFrom = (v: unknown) => setKeys(!keysOffOf(v).includes(location.origin));
+void chrome.storage.local
+  .get('keysOff')
+  .then((r) => w.__terrExt === me && keysFrom(r.keysOff))
+  .catch((e: Error) => {
+    console.warn('테라리움: 키보드 단축키 설정을 읽지 못했다 — 켠 것으로 둔다', { origin: location.origin, error: e?.message ?? e });
+    if (w.__terrExt === me) setKeys(true);
+  });
+
+// 패널에서 완료 보기를 바꾸면 마커도 따른다 · 키보드 단축키 멈춤도
+const onStore = (ch: Record<string, chrome.storage.StorageChange>, area: string) => {
+  if (area !== 'local' || !alive()) return;
+  if (ch.showDone) void load();
+  if (ch.keysOff) keysFrom(ch.keysOff.newValue);
+};
+chrome.storage.onChanged.addListener(onStore);
+
 /** 열린 창의 칸 순서와 단추 자리 — 닫힌 shadow root 라 밖(스모크)에서는 이것으로 본다 */
 function popState(): { fields: string[]; buttons: { text: string; x: number; y: number }[]; imgs: number; srcs?: string[]; values?: string[]; viewTitle?: string | null; viewDone?: boolean | null; selected?: string | null } {
   if (!pop) return { fields: [], buttons: [], imgs: 0 };
@@ -678,7 +717,7 @@ function popState(): { fields: string[]; buttons: { text: string; x: number; y: 
 
 const onMsg = (m: ToContent, _s: unknown, reply: (r: unknown) => void) => {
   // 지금 상태 — 패널 · 스모크가 묻는다 (보이는 마커 수 · 피커 · 녹화)
-  if (m.t === 'state') return void reply({ page, comments: list.length, markers: [...markEls.values()].filter((e) => e.style.display === 'flex').length, picker, rec: !!rec, pop: !!pop, pops: layer.querySelectorAll('.pop').length, vw: innerWidth, vh: innerHeight, dpr: devicePixelRatio, ...popState() });
+  if (m.t === 'state') return void reply({ page, comments: list.length, markers: [...markEls.values()].filter((e) => e.style.display === 'flex').length, picker, rec: !!rec, keys: keysOn, hover: hoverBox.style.display === 'block', drag: dragBox.style.display === 'block', pop: !!pop, pops: layer.querySelectorAll('.pop').length, vw: innerWidth, vh: innerHeight, dpr: devicePixelRatio, ...popState() });
   if (m.t === 'select') {
     select(m.id);
     return void reply(true);
@@ -722,6 +761,7 @@ function off(): void {
   removeEventListener('resize', schedule);
   try {
     chrome.runtime.onMessage.removeListener(onMsg);
+    chrome.storage.onChanged.removeListener(onStore);
   } catch {
     /* 확장이 다시 불러와졌다 */
   }
@@ -738,7 +778,3 @@ void ask<{ on: boolean; here?: boolean }>({ t: 'recState' }).then((r) => {
   if (r.on && r.here && w.__terrExt === me) setTrace(true);
 });
 
-// 패널에서 완료 보기를 바꾸면 마커도 따른다
-chrome.storage.onChanged.addListener((ch, area) => {
-  if (area === 'local' && ch.showDone && alive()) void load();
-});
