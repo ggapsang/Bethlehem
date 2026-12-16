@@ -803,14 +803,17 @@ export const extSpecs: Spec[] = [
         const t = (self as unknown as { __terr: Record<string, (...a: unknown[]) => Promise<unknown>> }).__terr;
         const others = ['http://127.0.0.1:1', 'http://127.0.0.1:2'];
         const on = await Promise.allSettled([o, ...others].map((x) => t.enableSite!(x)));
-        const reg = (await chrome.scripting.getRegisteredContentScripts()).flatMap((s) => s.matches ?? []);
+        // content script(document_idle) 와 녹화 입력 표시(trace.js, document_start · 모든 프레임) — 둘 다 같은 사이트 목록
+        const ids = ['terrarium-sites', 'terrarium-trace'];
+        const [reg, tr] = await Promise.all(ids.map(async (id) => (await chrome.scripting.getRegisteredContentScripts({ ids: [id] })).flatMap((s) => s.matches ?? [])));
         const off = await Promise.allSettled(others.map((x) => t.disableSite!(x)));
-        const reg2 = (await chrome.scripting.getRegisteredContentScripts()).flatMap((s) => s.matches ?? []);
+        const [reg2, tr2] = await Promise.all(ids.map(async (id) => (await chrome.scripting.getRegisteredContentScripts({ ids: [id] })).flatMap((s) => s.matches ?? [])));
         const bad = [...on, ...off].filter((r) => r.status === 'rejected').map((r) => String((r as PromiseRejectedResult).reason?.message ?? r));
-        return { bad, reg, reg2 };
+        return { bad, reg, reg2, same: [...reg].sort().join() === [...tr].sort().join() && [...reg2].sort().join() === [...tr2].sort().join() };
       }, origin);
       check('한꺼번에 켜고 꺼도 오류 없음', run.bad.length === 0, run.bad.join(' | '));
       check('등록된 사이트가 마지막 상태와 같다', run.reg.length === 3 && run.reg2.length === 1 && run.reg2[0] === `${origin}/*`, `${run.reg.join(',')} → ${run.reg2.join(',')}`);
+      check('녹화 입력 표시 등록도 같은 사이트', run.same, JSON.stringify(run));
       // 닫힌 탭에서 끄기 · 녹화 멈추기 — 배지 지우기가 "No tab with id" 로 깨지지 않는다
       const p2 = await e.ctx.newPage();
       await p2.goto(SITE, { waitUntil: 'load' });
@@ -1041,9 +1044,10 @@ export const extSpecs: Spec[] = [
         s.unregisterContentScripts = (f: object) => (n++ ? real(f) : Promise.resolve());
         await t.enableSite!(o).catch((x: Error) => out.push(`남은 등록: ${x.message}`));
         s.unregisterContentScripts = real;
-        return { out, reg: (await s.getRegisteredContentScripts()).flatMap((x) => x.matches ?? []).sort() };
+        // content script · 녹화 입력 표시(trace.js) 등록 — 둘 다 같은 사이트
+        return { out, reg: (await s.getRegisteredContentScripts({ ids: ['terrarium-sites'] })).flatMap((x) => x.matches ?? []).sort(), trace: (await s.getRegisteredContentScripts({ ids: ['terrarium-trace'] })).flatMap((x) => x.matches ?? []).sort() };
       }, origins[0]);
-      check('등록이 실제와 달라도 — 오류 없이 다시 등록', race.out.length === 0 && race.reg.length === 2, `${race.out.join(' | ')} · ${race.reg.join(',')}`);
+      check('등록이 실제와 달라도 — 오류 없이 다시 등록', race.out.length === 0 && race.reg.length === 2 && race.trace.join() === race.reg.join(), `${race.out.join(' | ')} · ${race.reg.join(',')} · trace ${race.trace.join(',')}`);
       await report('등록 어긋남');
 
       // 자료는 그대로

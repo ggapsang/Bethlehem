@@ -61,19 +61,5 @@
 .v-meta { color: var(--text-2); font-size: 12px; }
 .clip { display: block; width: 100%; border-radius: var(--r-in); background: #000; }
 
-/* 녹화 중 — 마커 · 창은 숨기고 조작만 그린다 (탭 녹화에 찍힌다) */
-.layer.is-rec .marker, .layer.is-rec .pop, .layer.is-rec .box { display: none !important; }
-.cursor { position: absolute; left: 0; top: 0; width: 22px; height: 22px; will-change: transform; }
-.cursor path { fill: #111; stroke: #fff; stroke-width: 1.5; stroke-linejoin: round; }
-.cursor.is-down path { fill: #dc2626; }
-.ripple {
-  position: absolute; width: 36px; height: 36px; margin: -18px 0 0 -18px; border-radius: 50%;
-  border: 3px solid #dc2626; background: rgb(220 38 38 / .18); animation: ripple .7s ease-out forwards;
-}
-@keyframes ripple { from { transform: scale(.3); opacity: 1; } to { transform: scale(1.6); opacity: 0; } }
-.keys { position: absolute; left: 16px; bottom: 16px; display: flex; flex-wrap: wrap; gap: 6px; max-width: 70%; }
-.key {
-  padding: 6px 12px; border-radius: var(--r); background: rgb(17 17 17 / .82); color: #fff;
-  font: 600 18px/1.2 ui-monospace, "Cascadia Mono", Consolas, monospace; box-shadow: 0 2px 8px rgb(0 0 0 / .3); transition: opacity .3s;
-}
-.key.is-out { opacity: 0; }
+/* 녹화 중 — 마커 · 창은 숨긴다. 입력 표시는 trace.css (trace.ts) */
+.layer.is-rec .marker, .layer.is-rec .pop, .layer.is-rec .box, .layer.is-rec .hint { display: none !important; }

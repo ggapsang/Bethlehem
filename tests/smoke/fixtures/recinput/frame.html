@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>RecInput frame</title>
+<script>
+  window.__log = [];
+  for (const t of ['keydown', 'pointerdown', 'input']) addEventListener(t, (e) => window.__log.push({ t, prevented: e.defaultPrevented }), false);
+</script>
+<style>html, body { margin: 0; background: #fff; font: 16px system-ui; } #fi { position: absolute; left: 40px; top: 50px; width: 200px; font: 16px system-ui; padding: 6px; }</style>
+</head>
+<body><input id="fi" placeholder="frame"></body>
+</html>

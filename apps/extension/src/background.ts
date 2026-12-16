@@ -14,6 +14,9 @@ import { errText, logged, quiet, warn } from './log';
 import { sha256Blob } from './sha-stream';
 
 const SCRIPT_ID = 'terrarium-sites';
+/** 녹화 입력 표시(trace.js) — 켠 사이트의 모든 프레임에 document_start 로: 페이지 스크립트보다 먼저 들어야
+ *  사이트가 window 캡처 단계에서 이벤트를 멈춰도(stopImmediatePropagation) 영상에 보인다. 녹화 중이 아니면 듣기만 한다 */
+const TRACE_ID = 'terrarium-trace';
 
 /* ── 켠 사이트 ─────────────────────────────────────────────────────── */
 async function sites(): Promise<string[]> {
@@ -41,36 +44,42 @@ async function syncNow(): Promise<void> {
   try {
     for (const o of await sites()) if (await granted(o)) patterns.push(`${o}/*`);
     if (!patterns.length) return await unregister();
-    const def = { id: SCRIPT_ID, matches: patterns, js: ['content.js'], runAt: 'document_idle' as const, persistAcrossSessions: true };
-    const update = () => chrome.scripting.updateContentScripts([def]);
-    const register = () => chrome.scripting.registerContentScripts([def]);
-    if ((await chrome.scripting.getRegisteredContentScripts({ ids: [SCRIPT_ID] })).length) {
-      try {
-        await update();
-      } catch (e) {
-        if (!/Nonexistent script ID|does not exist/i.test(errText(e))) throw e;
-        await register();
-      }
-    } else {
-      try {
-        await register();
-      } catch (e) {
-        if (!/Duplicate script ID/.test(errText(e))) throw e;
-        await update();
-      }
-    }
+    await upsert({ id: SCRIPT_ID, matches: patterns, js: ['content.js'], runAt: 'document_idle', persistAcrossSessions: true });
+    await upsert({ id: TRACE_ID, matches: patterns, js: ['trace.js'], runAt: 'document_start', allFrames: true, persistAcrossSessions: true });
   } catch (e) {
-    const kept = (await chrome.scripting.getRegisteredContentScripts({ ids: [SCRIPT_ID] }).catch(logged('등록 읽기', []))).flatMap((x) => x.matches ?? []);
+    const kept = (await chrome.scripting.getRegisteredContentScripts({ ids: [SCRIPT_ID, TRACE_ID] }).catch(logged('등록 읽기', []))).map((x) => ({ id: x.id, matches: x.matches ?? [] }));
     warn('사이트 스크립트 등록 — 고치지 못해 앞의 등록을 그대로 둔다', { patterns, kept, err: errText(e) });
     throw e;
   }
 }
+/** 하나 넣거나 바꾼다 — 있으면 바꾸기, 없으면 넣기. 크롬이 그 사이 되살리거나 지웠으면 반대로 한 번 더 */
+async function upsert(def: chrome.scripting.RegisteredContentScript): Promise<void> {
+  const update = () => chrome.scripting.updateContentScripts([def]);
+  const register = () => chrome.scripting.registerContentScripts([def]);
+  if ((await chrome.scripting.getRegisteredContentScripts({ ids: [def.id] })).length) {
+    try {
+      await update();
+    } catch (e) {
+      if (!/Nonexistent script ID|does not exist/i.test(errText(e))) throw e;
+      await register();
+    }
+  } else {
+    try {
+      await register();
+    } catch (e) {
+      if (!/Duplicate script ID/.test(errText(e))) throw e;
+      await update();
+    }
+  }
+}
 async function unregister(): Promise<void> {
-  // 먼저 목록을 보지 않는다 — 본 뒤 지우기 사이에 크롬이 지울 수 있다(Nonexistent script ID)
-  try {
-    await chrome.scripting.unregisterContentScripts({ ids: [SCRIPT_ID] });
-  } catch (e) {
-    if (!/Nonexistent script ID|does not exist/i.test(errText(e))) throw e;
+  // 먼저 목록을 보지 않는다 — 본 뒤 지우기 사이에 크롬이 지울 수 있다(Nonexistent script ID). 하나씩 — 하나가 없어도 다른 것은 지운다
+  for (const id of [SCRIPT_ID, TRACE_ID]) {
+    try {
+      await chrome.scripting.unregisterContentScripts({ ids: [id] });
+    } catch (e) {
+      if (!/Nonexistent script ID|does not exist/i.test(errText(e))) throw e;
+    }
   }
 }
 /** 이벤트에서 부르는 등록 — 실패해도 확장 오류 목록에 '잡히지 않은 promise' 로 남기지 않는다 */
@@ -479,9 +488,25 @@ async function ensureOffscreen(): Promise<void> {
 
 const toOffscreen = <T>(m: ToOffscreen): Promise<T> => chrome.runtime.sendMessage(m);
 
-/** 녹화 크기 — 탭 크기(기기 픽셀) 그대로, 최대 폭 2560 에서 비율을 지켜 줄인다. 모르면 탭 크기 */
-async function recSize(tabId: number, tab: chrome.tabs.Tab | null): Promise<{ w: number; h: number }> {
+/** 페이지의 화면 크기(CSS 픽셀) · 기기 픽셀 비 — 맨 위 프레임에서 바로 읽는다(content script 가 없는 켜지 않은 사이트도).
+ *  읽을 수 없으면(권한 없음 · chrome://) 켠 사이트의 content script 에 묻는다 */
+async function viewOf(tabId: number): Promise<{ vw: number; vh: number; dpr: number } | null> {
+  try {
+    const [r] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, injectImmediately: true, func: () => ({ vw: innerWidth, vh: innerHeight, dpr: devicePixelRatio }) });
+    const v = r?.result as { vw: number; vh: number; dpr: number } | undefined;
+    if (v?.vw && v.vh) return v;
+  } catch {
+    /* 아래에서 content script 에 묻는다 — 둘 다 안 되면 recSize 가 남긴다 */
+  }
   const st = (await toTab(tabId, { t: 'state' })) as { vw?: number; vh?: number; dpr?: number } | null;
+  return st?.vw && st.vh ? { vw: st.vw, vh: st.vh, dpr: st.dpr ?? 1 } : null;
+}
+
+/** 녹화 크기 — 페이지 화면 크기(기기 픽셀) 그대로, 최대 폭 2560 에서 비율을 지켜 줄인다.
+ *  페이지를 읽지 못하면 탭 크기 — 탭 크기는 CSS 픽셀이라 배율이 1 이 아니면 영상에 검은 띠가 생긴다(남긴다) */
+async function recSize(tabId: number, tab: chrome.tabs.Tab | null): Promise<{ w: number; h: number }> {
+  const st = await viewOf(tabId);
+  if (!st) warn('녹화 크기 — 페이지 화면 크기를 읽지 못해 탭 크기로(배율이 1 이 아니면 검은 띠가 생길 수 있다)', { tabId, url: tab?.url, tab: { w: tab?.width, h: tab?.height } });
   const dpr = st?.dpr ?? 1;
   let w = Math.round((st?.vw ?? tab?.width ?? 1280) * dpr);
   let h = Math.round((st?.vh ?? tab?.height ?? 720) * dpr);
@@ -503,10 +528,35 @@ async function recOn(next: RecState): Promise<RecState> {
   if (next.tabId != null) {
     await chrome.action.setBadgeBackgroundColor({ color: '#dc2626' }).catch(logged('배지 색', undefined));
     await chrome.action.setBadgeText({ tabId: next.tabId, text: 'REC' }).catch(quiet('배지 REC', next.tabId));
-    await toTab(next.tabId, { t: 'trace', on: true });
-  }
+    await traceOn(next.tabId, `녹화 시작 (${next.mode})`);
+  } else warn('녹화 — 녹화하는 탭을 몰라 입력 표시를 켜지 못했다', next);
   return next;
 }
+
+/* ── 녹화 입력 표시 (trace.ts) ───────────────────────────────────────── */
+/** 그 탭의 모든 프레임에 trace.js — 이미 있는 프레임(켠 사이트의 document_start)은 그대로 둔다.
+ *  켜지 않은 사이트는 아이콘 · 단축키 · 메뉴로 부른 탭(activeTab)이나 사이트 권한이 있어야 넣을 수 있다.
+ *  못 넣으면 원인을 남긴다 — 그 녹화 영상에는 키 · 마우스 표시가 없다 */
+async function injectTrace(tabId: number, why: string): Promise<boolean> {
+  try {
+    const res = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['trace.js'], injectImmediately: true });
+    const bad = res.filter((r) => (r as { error?: unknown }).error);
+    if (bad.length) warn('녹화 입력 표시 — 일부 프레임에 넣지 못했다(그 프레임의 입력은 영상에 보이지 않는다)', { why, tabId, frames: res.length, bad: bad.map((r) => ({ frameId: r.frameId, err: errText((r as { error?: unknown }).error) })) });
+    return true;
+  } catch (e) {
+    const tab = await chrome.tabs.get(tabId).catch(quiet('탭 읽기', tabId));
+    warn('녹화 입력 표시 — 페이지에 넣지 못했다(이 녹화 영상에는 키 · 마우스 표시가 없다)', { why, tabId, url: tab?.url, err: errText(e) });
+    return false;
+  }
+}
+/** 녹화하는 탭의 모든 프레임에 입력 표시를 켠다 — 맨 위 프레임이 정말 켰는지 다시 묻고, 안 켜졌으면 남긴다 */
+async function traceOn(tabId: number, why: string): Promise<void> {
+  if (!(await injectTrace(tabId, why))) return;
+  await chrome.tabs.sendMessage(tabId, { t: 'trace', on: true } satisfies ToContent).catch(quiet('입력 표시 켜기', tabId));
+  const st = (await chrome.tabs.sendMessage(tabId, { t: 'traceState' } satisfies ToContent, { frameId: 0 }).catch(quiet('입력 표시 상태', tabId))) as { on?: boolean } | null;
+  if (!st?.on) warn('녹화 입력 표시 — 켜지지 않았다(맨 위 프레임이 답하지 않거나 꺼져 있다)', { why, tabId, state: st });
+}
+const traceOff = (tabId: number) => chrome.tabs.sendMessage(tabId, { t: 'trace', on: false } satisfies ToContent).catch(quiet('입력 표시 끄기', tabId));
 
 /** 녹화 켜기 / 멈추기.
  *  크롬은 확장을 부른 탭(아이콘 · 단축키 · 오른쪽 클릭 메뉴)만 tabCapture 를 허락한다 — 그러면 offscreen 이 녹화해 패널을 닫아도 계속된다.
@@ -555,7 +605,7 @@ async function stopRec(): Promise<RecState | { error: string }> {
 async function recOff(r: RecState): Promise<void> {
   await setRec({ on: false });
   if (r.tabId != null) {
-    await toTab(r.tabId, { t: 'trace', on: false });
+    await traceOff(r.tabId);
     await clearBadge(r.tabId);
   }
 }
@@ -683,12 +733,14 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   })().catch(logged('녹화하던 탭이 닫힘', undefined, { tabId }));
 });
 
-/* 녹화 중 그 탭이 새로 열렸다(새로고침 · 다른 페이지) — 새 content script 에도 조작 표시를 켠다 */
+/* 녹화 중 그 탭이 새로 열렸다(새로고침 · 다른 페이지) — 입력 표시를 다시 켠다(켜지 않은 사이트도 넣을 수 있으면 — activeTab 은 다른 사이트로 가면 크롬이 거둔다),
+ * 켠 사이트면 새 content script 에도 녹화 중(마커 숨김) */
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   if (info.status !== 'complete') return;
   void (async () => {
     const r = await recState();
     if (!r.on || r.tabId !== tabId) return;
+    await traceOn(tabId, '녹화 중 새로 열린 페이지');
     const tab = await chrome.tabs.get(tabId).catch(quiet('녹화 탭 읽기', tabId));
     if (!tab || !(await sites()).includes(originOf(tab.url ?? ''))) return; // 켠 사이트가 아니면 content script 가 없다
     // 등록된 content script 는 onload 바로 뒤에 들어온다 — 답할 때까지 잠깐
@@ -862,6 +914,12 @@ async function handle(m: ToWorker, sender: chrome.runtime.MessageSender): Promis
     }
     case 'recFinish':
       return finishDisplay(m.ms);
+    case 'traceFrames': {
+      // 녹화하는 탭에 새 프레임 — 모든 프레임에 다시 넣는다(이미 있으면 그대로). 새 프레임은 들어오면서 녹화 상태를 묻고 켠다
+      const r = await recState();
+      if (!r.on || sender.tab?.id == null || r.tabId !== sender.tab.id) return false;
+      return injectTrace(sender.tab.id, '녹화 중 새 프레임');
+    }
     case 'recState': {
       // 페이지(content script)가 물으면 그 탭이 녹화 중인 탭인지도 — content script 는 제 탭 id 를 모른다
       const r = await recState();

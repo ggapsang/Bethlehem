@@ -24,7 +24,7 @@ const alias = [
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
 
-for (const name of ['background', 'content', 'offscreen', 'panel']) {
+for (const name of ['background', 'content', 'trace', 'offscreen', 'panel']) {
   await build({
     configFile: false,
     logLevel: 'warn',

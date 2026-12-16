@@ -1,0 +1,63 @@
+/* 녹화 입력 표시 — 닫힌 shadow root 안 (trace.ts). 디자인: "녹화 입력 표시 · C 가운데 알약"
+   알약은 반투명 — 아래 영상(페이지)이 비쳐 보이게. 흐림(backdrop-filter)은 쓰지 않는다(가린다).
+   글자는 그림자로 밝은 · 어두운 페이지 어디서나 읽히게. 크기는 1280×720 영상 기준 1:1 */
+:host { all: initial; }
+* { box-sizing: border-box; }
+.layer {
+  --lit: #8CC152; --ink: #0F1714; --line: #E4EADF;
+  --font: "Pretendard Variable", Pretendard, "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif;
+  position: fixed; inset: 0; pointer-events: none; overflow: hidden; font: 13px/1.5 var(--font);
+}
+
+/* ── 페이지 위 — 커서 · 누른 자리 고리 · 작은 마우스 · 끌기 길 ── */
+.cur { position: absolute; left: 0; top: 0; width: 24px; height: 24px; margin: -2px 0 0 -3px; will-change: transform; }
+.cur svg { display: block; }
+.ring {
+  position: absolute; left: 0; top: 0; width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%;
+  border: 4px solid var(--lit); background: rgb(140 193 82 / .28);
+  box-shadow: 0 0 0 2px rgb(15 23 20 / .75), 0 0 0 9px rgb(140 193 82 / .22); transition: opacity .35s;
+}
+.ring.is-out { opacity: 0; }
+.dot0 { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: var(--lit); box-shadow: 0 0 0 2px rgb(15 23 20 / .75); }
+.path { position: absolute; left: 0; top: 0; overflow: visible; }
+.tag { position: absolute; left: 0; top: 0; display: flex; padding: 5px 7px; border-radius: 8px; background: #fff; box-shadow: 0 0 0 1.5px #1F2A1C, 0 3px 8px rgb(0 0 0 / .25); transition: opacity .35s; }
+.tag.is-out { opacity: 0; }
+[hidden] { display: none !important; }
+
+/* ── 가운데 알약 ── */
+.pill {
+  position: absolute; left: 50%; bottom: 16px; height: 76px; padding: 0 14px 0 18px; transform: translateX(-50%) scale(var(--s, 1)); transform-origin: 50% 100%;
+  display: flex; align-items: center; gap: 16px; white-space: nowrap; border-radius: 999px;
+  background: rgb(15 23 20 / .5); box-shadow: 0 0 0 1px rgb(228 234 223 / .28);
+}
+.krow { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.krow:empty, .krow:empty + .sep { display: none; }
+.ke { display: inline-flex; align-items: center; gap: 6px; transform-origin: 50% 100%; transition: opacity .3s, transform .15s; }
+.ke.new { transform: scale(1.12); margin: 0 6px; }
+.ke.is-out { opacity: 0 !important; }
+.kc {
+  display: inline-block; min-width: 42px; height: 42px; padding: 0 13px; border-radius: 8px; text-align: center; white-space: pre;
+  background: rgb(244 246 241 / .84); border: 1px solid rgb(196 203 190 / .9); box-shadow: inset 0 -5px 0 rgb(201 208 195 / .9), 0 2px 0 rgb(0 0 0 / .45);
+  color: #17201B; font: 700 19px/37px var(--font);
+}
+.kc.txt { font-weight: 500; padding: 0 16px; max-width: 520px; overflow: hidden; text-overflow: ellipsis; }
+.kc .comp { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 4px; }
+.kc.held { background: rgb(140 193 82 / .92); border-color: #5E8F2E; box-shadow: inset 0 -5px 0 #6FA23C, 0 2px 0 rgb(0 0 0 / .45); color: var(--ink); }
+.ke.new .kc:not(.held) { box-shadow: inset 0 -5px 0 rgb(201 208 195 / .9), 0 0 0 3px var(--lit), 0 2px 0 rgb(0 0 0 / .45); }
+.kn { color: #F4F8F0; font: 700 16px/1 var(--font); text-shadow: 0 1px 3px rgb(0 0 0 / .9); }
+.plus { color: var(--line); font: 700 18px/1 system-ui, sans-serif; text-shadow: 0 1px 3px rgb(0 0 0 / .9); }
+.sep { width: 1px; height: 36px; background: rgb(228 234 223 / .45); }
+.mc { display: inline-flex; align-items: center; gap: 12px; flex: none; }
+.mw { color: #F4F8F0; font: 700 19px/1.2 var(--font); white-space: nowrap; text-shadow: 0 1px 3px rgb(0 0 0 / .95), 0 0 1px rgb(0 0 0 / .9); }
+.mc svg { display: block; flex: none; }
+/* 마우스 — 쓰는 부분만 불이 켜진다 */
+.ms .b { fill: rgb(26 36 31 / .62); stroke: var(--line); stroke-width: 2; }
+.ms .l, .ms .r { fill: rgb(44 56 50 / .7); }
+.ms .w { fill: rgb(70 82 75 / .8); stroke: var(--line); stroke-width: 1.6; }
+.ms .ln { stroke: var(--line); stroke-width: 1.6; fill: none; }
+.ms.on-l .l, .ms.on-r .r, .ms.on-w .w { fill: var(--lit); }
+.tag .b { fill: #fff; stroke: #1F2A1C; stroke-width: 2.4; }
+.tag .l, .tag .r { fill: #fff; }
+.tag .w { fill: #E3E8DE; stroke: #1F2A1C; stroke-width: 1.6; }
+.tag .ln { stroke: #1F2A1C; stroke-width: 1.6; fill: none; }
+.tag.on-l .l, .tag.on-r .r, .tag.on-w .w { fill: var(--lit); }

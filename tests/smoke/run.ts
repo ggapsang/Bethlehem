@@ -32,10 +32,11 @@ import { extSaveSpecs } from './ext-save.spec';
 import { extShotSpecs } from './ext-shot.spec';
 import { extKeysSpecs } from './ext-keys.spec';
 import { extPickerSpecs } from './ext-picker.spec';
+import { extRecInputSpecs } from './ext-recinput.spec';
 import { menuSpecs } from './menu.spec';
 import { OUT, SITE, closeBrowser, inSpec, results, type Spec } from './lib';
 
-const all: Spec[] = [...docSpecs, ...appSpecs, ...extSpecs, ...menuSpecs, ...extMemoSpecs, ...extJiraSpecs, ...extUndoSpecs, ...extRefsSpecs, ...extFixSpecs, ...extCasesSpecs, ...extEditSpecs, ...extSaveSpecs, ...extShotSpecs, ...extKeysSpecs, ...extPickerSpecs, ...extReplySpecs];
+const all: Spec[] = [...docSpecs, ...appSpecs, ...extSpecs, ...menuSpecs, ...extMemoSpecs, ...extJiraSpecs, ...extUndoSpecs, ...extRefsSpecs, ...extFixSpecs, ...extCasesSpecs, ...extEditSpecs, ...extSaveSpecs, ...extShotSpecs, ...extKeysSpecs, ...extPickerSpecs, ...extReplySpecs, ...extRecInputSpecs];
 const args = process.argv.slice(2);
 
 function changedFiles(): string[] {
