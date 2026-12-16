@@ -24,11 +24,12 @@ import { extMemoSpecs } from './ext-memos.spec';
 import { extUndoSpecs } from './ext-undo.spec';
 import { extRefsSpecs } from './ext-refs.spec';
 import { extFixSpecs } from './ext-fix.spec';
+import { extCasesSpecs } from './ext-cases.spec';
 import { extSpecs } from './ext.spec';
 import { menuSpecs } from './menu.spec';
 import { OUT, SITE, closeBrowser, inSpec, results, type Spec } from './lib';
 
-const all: Spec[] = [...docSpecs, ...appSpecs, ...extSpecs, ...menuSpecs, ...extMemoSpecs, ...extJiraSpecs, ...extUndoSpecs, ...extRefsSpecs, ...extFixSpecs];
+const all: Spec[] = [...docSpecs, ...appSpecs, ...extSpecs, ...menuSpecs, ...extMemoSpecs, ...extJiraSpecs, ...extUndoSpecs, ...extRefsSpecs, ...extFixSpecs, ...extCasesSpecs];
 const args = process.argv.slice(2);
 
 function changedFiles(): string[] {

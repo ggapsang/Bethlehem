@@ -20,6 +20,10 @@ const w = window as unknown as { __terrExt?: Self };
 w.__terrExt?.off();
 
 const send = <T = unknown>(m: ToWorker): Promise<T> => chrome.runtime.sendMessage(m);
+type Failed = { error: string };
+/** service worker 에 묻는다 — 처리 중 예외는 { error } 로 돌아온다(거절이 아니다). 보내기 자체가 거절되어도 { error } 로 모은다 */
+const ask = <T>(m: ToWorker): Promise<T | Failed | null> => send<T | Failed | null>(m).catch((e: Error) => ({ error: e?.message ?? String(e) }));
+const failed = (r: unknown): r is Failed => !!r && typeof r === 'object' && 'error' in r;
 const alive = () => {
   try {
     return !!chrome.runtime?.id;
@@ -91,6 +95,8 @@ let gesture: { x: number; y: number; drag: boolean } | null = null;
 let swallow = 0; // 고르기 뒤 따라오는 click · contextmenu 를 사이트에 넘기지 않는다 (시각)
 let altUsed = false; // Alt 로 골랐다 — Alt 를 뗄 때 크롬 메뉴로 포커스가 가지 않게
 let composing = false;
+/** 작성 창을 띄우려고 화면을 찍는 중 — 그동안 들어온 고르기(Alt+더블클릭의 두 번째 등)는 받지 않는다 */
+let shooting = false;
 
 function setPicker(on: boolean): void {
   picker = on;
@@ -105,6 +111,7 @@ const block = (e: Event) => {
 
 function onDown(e: PointerEvent): void {
   if (isOurs(e) || e.button !== 0 || !(e.altKey || picker) || rec) return;
+  if (shooting) return void block(e); // 앞의 고르기가 아직 찍는 중 — 사이트로도 보내지 않고 새로 고르지도 않는다
   // 기본 동작은 두고(포커스가 페이지로 와야 Esc · 입력이 바로 된다) 사이트로만 보내지 않는다. 글자 선택 · 끌기는 아래에서 막는다
   e.stopImmediatePropagation();
   if (e.altKey) altUsed = true;
@@ -185,6 +192,10 @@ function onKey(e: KeyboardEvent): void {
 let pop: HTMLElement | null = null;
 let submit: (() => void) | null = null;
 let selected: string | null = null;
+/** 보기 창이 그린 Comment — 목록을 다시 받으면 견주어 바뀌었으면 다시 그린다 */
+let shown: ExtComment | null = null;
+/** 보기 창을 편집 중 — 쓴 글이 있으므로 다시 그리거나 닫지 않는다 */
+let editing = false;
 
 /** Esc — 한 번에 피커도 창도 모두 내린다 */
 function escape(): void {
@@ -197,6 +208,8 @@ function closePop(): void {
   pop = null;
   submit = null;
   composing = false;
+  editing = false;
+  shown = null;
   showBox(selBox, null);
   if (selected) {
     selected = null;
@@ -217,18 +230,29 @@ function placePop(p: HTMLElement, r: DOMRect): void {
 }
 
 async function compose(target: Element, region?: Region): Promise<void> {
+  if (shooting) return void console.warn('테라리움: 앞의 고르기가 아직 화면을 찍는 중 — 이번 고르기는 받지 않는다');
   setPicker(false);
   closePop();
   composing = true;
+  shooting = true;
+  // 고른 그 순간의 주소 — 쓰는 동안 SPA 주소가 바뀌어도 대상이 있던 링크에 단다
+  const url = location.href;
   const r = targetRect(target, region);
   // 찍는 동안 오버레이는 숨긴다 — 그림에 고르기 박스 · 마커가 들어가지 않게
   host.style.visibility = 'hidden';
-  await nextPaint();
-  const got = await send<{ sha: string; w: number; h: number } | { error: string } | null>({ t: 'capture' }).catch(() => null);
+  let got: { sha: string; w: number; h: number } | Failed | null;
+  try {
+    await nextPaint();
+    got = await ask<{ sha: string; w: number; h: number }>({ t: 'capture' });
+  } finally {
+    host.style.visibility = '';
+    shooting = false;
+  }
   // 크롬이 찍기를 거절하면 { error } 가 온다 — 그림이 아니므로 찍은 화면 없이 단다
   const shot = isRef(got) && 'w' in got ? got : null;
-  if (!shot) console.warn('테라리움: 화면을 찍지 못했다 — 찍은 화면 없이 단다', got && 'error' in got ? got.error : got);
-  host.style.visibility = '';
+  if (!shot) console.warn('테라리움: 화면을 찍지 못했다 — 찍은 화면 없이 단다', failed(got) ? got.error : got);
+  // 찍는 동안 창이 닫혔다(Esc · 녹화 시작 · 주소 바뀜) — 띄우지 않는다
+  if (!composing) return void console.warn('테라리움: 화면을 찍는 동안 작성이 취소되어 작성 창을 띄우지 않는다');
   showBox(selBox, r);
   const box = { x: r.left / innerWidth, y: r.top / innerHeight, w: r.width / innerWidth, h: r.height / innerHeight };
 
@@ -251,9 +275,11 @@ async function compose(target: Element, region?: Region): Promise<void> {
   title.focus();
 
   no.onclick = () => closePop();
+  // 저장 중 — 추가 두 번 누르기 · Ctrl+Enter 키 반복으로 같은 Comment 가 둘 생기지 않게
+  let saving = false;
   submit = async () => {
+    if (saving) return;
     if (!title.value.trim() && !text.value.trim() && !imgs.refs.length) return text.focus();
-    const url = location.href;
     const draft: Draft = {
       url,
       page: pageKey(url),
@@ -264,10 +290,26 @@ async function compose(target: Element, region?: Region): Promise<void> {
       ...(imgs.refs.length ? { images: imgs.refs } : {}),
       body: text.value.trim(),
     };
-    const c = await send<ExtComment>({ t: 'save', draft });
-    closePop();
-    await load();
-    if (c?.id) select(c.id);
+    saving = true;
+    ok.disabled = true;
+    try {
+      const c = await ask<ExtComment>({ t: 'save', draft });
+      if (!c || failed(c) || !c.id) {
+        // 쓴 글은 그대로 — 작성 창을 닫지 않는다. 다시 추가를 누르면 다시 저장한다
+        console.warn('테라리움: Comment 를 저장하지 못했다 — 작성 창과 쓴 글은 그대로 둔다', { reply: c, draft });
+        // 저장하는 동안 단추를 막아 포커스가 창 밖으로 나갔으면 — 바로 이어 쓰고 Ctrl+Enter 로 다시 저장하게 본문으로
+        if (pop === p && !p.contains(root.activeElement)) text.focus();
+        return;
+      }
+      // 저장하는 동안 사용자가 창을 닫았거나 다른 것을 골랐으면 그 창은 건드리지 않는다
+      if (pop !== p) return void (await load());
+      closePop();
+      await load();
+      if (!pop) select(c.id);
+    } finally {
+      saving = false;
+      ok.disabled = false;
+    }
   };
   ok.onclick = () => submit?.();
 }
@@ -291,11 +333,11 @@ async function view(c: ExtComment, n: number): Promise<void> {
   check.setAttribute('aria-label', '완료');
   check.setAttribute('aria-pressed', String(!!c.done));
   check.onclick = async () => {
-    await send({ t: 'done', id: c.id, on: !c.done });
+    const on = !c.done;
+    const r = await ask<ExtComment>({ t: 'done', id: c.id, on });
+    if (!r || failed(r)) return void console.warn('테라리움: 완료를 바꾸지 못했다 — 그대로 둔다', { id: c.id, on, reply: r });
+    // 다시 받은 목록으로 창을 다시 그린다 — 완료해 숨긴 것이면(완료 보기가 아닐 때) 닫는다 (load)
     await load();
-    // 완료하면 숨긴다 — 완료 보기일 때만 그대로 연다
-    if (!c.done && !showDone) closePop();
-    else select(c.id);
   };
   // 번호 태그는 왼쪽, 완료 체크는 오른쪽(닫기 앞) — 패널 카드 머리와 같은 차례
   head.append(el('span', 'no-tag', String(n)), el('span', 'grow'), edit, del, check, x);
@@ -307,6 +349,7 @@ async function view(c: ExtComment, n: number): Promise<void> {
   p.append(head, body);
   placePop(p, r);
   pop = p;
+  shown = c;
   place();
   x.onclick = () => closePop();
   // 편집 — 제목 · 본문을 그 자리에서 고친다 (고친 기록은 history 에)
@@ -324,19 +367,43 @@ async function view(c: ExtComment, n: number): Promise<void> {
     row.append(imgs.button, el('span', 'grow'), no, ok);
     body.replaceChildren(title, text, imgs.strip, row);
     edit.remove();
+    editing = true;
     text.focus();
-    no.onclick = () => select(c.id);
+    no.onclick = () => {
+      editing = false;
+      if (list.some((x) => x.id === c.id)) select(c.id);
+      else closePop(); // 편집하는 동안 다른 곳에서 지워졌다
+    };
+    let saving = false;
     submit = async () => {
+      if (saving) return;
       if (!title.value.trim() && !text.value.trim() && !imgs.refs.length) return text.focus();
-      await send({ t: 'update', id: c.id, title: title.value, body: text.value, images: imgs.refs });
-      await load();
-      select(c.id);
+      const change = { id: c.id, title: title.value, body: text.value, images: imgs.refs };
+      saving = true;
+      ok.disabled = true;
+      try {
+        // 없는 Comment(그 사이 지워졌다)면 null 이 온다 — 이것도 고치지 못한 것
+        const r = await ask<ExtComment>({ t: 'update', ...change });
+        if (!r || failed(r)) {
+          console.warn('테라리움: Comment 를 고치지 못했다 — 편집 창과 쓴 글은 그대로 둔다', { reply: r, change });
+          if (pop === p && !p.contains(root.activeElement)) text.focus();
+          return;
+        }
+        if (pop !== p) return void (await load());
+        editing = false;
+        await load();
+        if (!pop || pop === p) select(c.id);
+      } finally {
+        saving = false;
+        ok.disabled = false;
+      }
     };
     ok.onclick = () => submit?.();
   };
   del.onclick = async () => {
-    await send({ t: 'remove', id: c.id });
-    closePop();
+    const r = await ask<boolean>({ t: 'remove', id: c.id });
+    if (failed(r)) return void console.warn('테라리움: Comment 를 지우지 못했다 — 그대로 둔다', { id: c.id, reply: r });
+    if (pop === p) closePop();
     await load();
   };
 }
@@ -352,22 +419,63 @@ const markEls = new Map<string, HTMLElement>();
 
 /** 번호 — 패널과 같은 사이트 차례(service worker 가 붙인다), 없으면 이 링크 차례 */
 const noOf = (c: ExtComment, i: number): number => (c as ExtComment & { no?: number }).no ?? i + 1;
-async function load(): Promise<void> {
+/** 몇 번째로 부른 load — 늦게 온 앞의 응답이 새 목록을 덮지 않게 */
+let loadSeq = 0;
+/** 마지막으로 부른 load — 앞의 것을 기다리던 쪽(저장 뒤 select 등)은 새것이 끝날 때까지 기다린다 */
+let latest: Promise<void> = Promise.resolve();
+function load(): Promise<void> {
+  const seq = ++loadSeq;
+  latest = loadOnce(seq);
+  return latest;
+}
+async function loadOnce(seq: number): Promise<void> {
   if (!alive()) return off();
-  list = await send<ExtComment[]>({ t: 'list', page }).catch(() => []);
-  showDone = await showDoneOf(page).catch(() => false);
+  const at = page;
+  const got = await ask<ExtComment[]>({ t: 'list', page: at });
+  const done = await showDoneOf(at).catch((e: Error) => {
+    console.warn('테라리움: 완료 보기 설정을 읽지 못했다 — 앞의 값 그대로', { page: at, showDone, error: e?.message ?? e });
+    return showDone;
+  });
+  if (seq !== loadSeq) return latest; // 그 사이 다시 불렀다 — 새것이 그린다. 기다리던 쪽은 새것이 끝날 때까지
+  if (!Array.isArray(got)) {
+    // 목록을 받지 못했다 — 앞의 목록 · 마커를 그대로 둔다(빈 목록으로 지우지 않는다)
+    console.warn('테라리움: Comment 목록을 받지 못했다 — 마커는 앞의 것 그대로 둔다', { page: at, reply: got, kept: list.length });
+    return;
+  }
+  list = got;
+  showDone = done;
   for (const id of [...markEls.keys()]) {
     if (list.some((c) => c.id === id)) continue;
     markEls.get(id)!.remove();
     markEls.delete(id);
     found.delete(id);
   }
+  refreshView();
   place();
+}
+
+/** 열린 보기 창을 새 목록에 맞춘다 — 지워졌으면 닫고, 완료해 숨겼으면 닫고, 바뀌었으면 다시 그린다. 편집 중이면 쓴 글을 지키려 그대로 */
+function refreshView(): void {
+  if (!pop || composing || !selected) return;
+  const id = selected;
+  const i = list.findIndex((c) => c.id === id);
+  if (editing) {
+    if (i < 0) console.warn('테라리움: 편집 중인 Comment 가 목록에 없다(다른 곳에서 지워졌다) — 쓴 글을 지키려 편집 창은 그대로 둔다', { id, page });
+    return;
+  }
+  if (i < 0) {
+    console.warn('테라리움: 보던 Comment 가 목록에 없다(다른 곳에서 지워졌다) — 보기 창을 닫는다', { id, page });
+    return closePop();
+  }
+  const c = list[i]!;
+  if (c.done && !showDone) return closePop(); // 완료 — 마커와 함께 숨긴다
+  if (JSON.stringify(c) !== JSON.stringify(shown)) void view(c, noOf(c, i));
 }
 
 function select(id: string): void {
   const i = list.findIndex((c) => c.id === id);
   if (i >= 0) void view(list[i], noOf(list[i], i));
+  else console.warn('테라리움: 고른 Comment 가 이 링크의 목록에 없다', { id, page, comments: list.length });
 }
 
 /** 요소를 찾아 마커를 놓는다 — 이미 찾은 요소가 그대로면 그대로, 아니면 다시 찾기(1초에 한 번) */
@@ -513,7 +621,7 @@ addEventListener('scroll', schedule, { capture: true, passive: true });
 addEventListener('resize', schedule);
 
 /** 열린 창의 칸 순서와 단추 자리 — 닫힌 shadow root 라 밖(스모크)에서는 이것으로 본다 */
-function popState(): { fields: string[]; buttons: { text: string; x: number; y: number }[]; imgs: number } {
+function popState(): { fields: string[]; buttons: { text: string; x: number; y: number }[]; imgs: number; srcs?: string[]; values?: string[]; viewTitle?: string | null; viewDone?: boolean | null; selected?: string | null } {
   if (!pop) return { fields: [], buttons: [], imgs: 0 };
   const fields = Array.from(pop.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input:not([type=file]), textarea'), (e) =>
     e.classList.contains('title-in') ? 'title' : e.tagName === 'TEXTAREA' ? 'body' : 'field');
@@ -521,12 +629,23 @@ function popState(): { fields: string[]; buttons: { text: string; x: number; y: 
     const r = e.getBoundingClientRect();
     return { text: e.textContent?.trim() || (e.getAttribute('aria-label') ?? ''), x: r.left + r.width / 2, y: r.top + r.height / 2 };
   });
-  return { fields, buttons, imgs: pop.querySelectorAll('img').length };
+  const values = Array.from(pop.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input:not([type=file]), textarea'), (e) => e.value);
+  const done = pop.querySelector('.done-check');
+  return {
+    fields,
+    buttons,
+    imgs: pop.querySelectorAll('img').length,
+    srcs: Array.from(pop.querySelectorAll('img'), (i) => i.getAttribute('src')?.slice(0, 30) ?? ''),
+    values,
+    viewTitle: pop.querySelector('.v-title')?.textContent ?? null,
+    viewDone: done ? done.getAttribute('aria-pressed') === 'true' : null,
+    selected,
+  };
 }
 
 const onMsg = (m: ToContent, _s: unknown, reply: (r: unknown) => void) => {
   // 지금 상태 — 패널 · 스모크가 묻는다 (보이는 마커 수 · 피커 · 녹화)
-  if (m.t === 'state') return void reply({ page, comments: list.length, markers: [...markEls.values()].filter((e) => e.style.display === 'flex').length, picker, rec: !!rec, pop: !!pop, vw: innerWidth, vh: innerHeight, dpr: devicePixelRatio, ...popState() });
+  if (m.t === 'state') return void reply({ page, comments: list.length, markers: [...markEls.values()].filter((e) => e.style.display === 'flex').length, picker, rec: !!rec, pop: !!pop, pops: layer.querySelectorAll('.pop').length, vw: innerWidth, vh: innerHeight, dpr: devicePixelRatio, ...popState() });
   if (m.t === 'select') {
     select(m.id);
     return void reply(true);
@@ -548,8 +667,10 @@ const timer = setInterval(() => {
   if (!host.isConnected) document.documentElement.append(host);
   const now = pageKey(location.href);
   if (now !== page) {
+    // 쓰는 중인 창(작성 · 편집)은 닫지 않는다 — 쓴 글이 사라지지 않게. 작성은 고른 때의 링크에 단다
+    if (composing || editing) console.warn('테라리움: 주소가 바뀌었지만 쓰는 중인 창은 그대로 둔다', { from: page, to: now, composing, editing });
+    else closePop();
     page = now;
-    closePop();
     void load();
   } else place();
 }, 500);
@@ -577,6 +698,12 @@ function off(): void {
 const me: Self = { off };
 w.__terrExt = me;
 void load();
+// 녹화 중인 탭에 새로 들어왔다(새로고침 · 이동 · 확장 다시 불러오기) — 조작 표시를 다시 켠다.
+// here = 이 탭이 녹화 중인 탭인가 (content script 는 제 탭 id 를 모르므로 service worker 가 견준다)
+void ask<{ on: boolean; here?: boolean }>({ t: 'recState' }).then((r) => {
+  if (failed(r) || !r) return void console.warn('테라리움: 녹화 상태를 묻지 못했다 — 조작 표시는 꺼 둔다', r);
+  if (r.on && r.here && w.__terrExt === me) setTrace(true);
+});
 
 // 패널에서 완료 보기를 바꾸면 마커도 따른다
 chrome.storage.onChanged.addListener((ch, area) => {

@@ -56,28 +56,45 @@ export const recordDone = (c: ExtComment) => push({ k: 'done', id: c.id, page: c
 
 const pageOf = (e: Entry) => (e.k === 'remove' ? e.c.page : e.page);
 
-/** 그 사이트의 마지막 것 하나를 되돌린다 — 없으면 null. 되돌릴 수 없게 된 것(Comment 가 이미 있다 · 없다)은 걷고 그 앞의 것을 */
+/** 그 사이트의 마지막 것 하나를 되돌린다 — 없으면 null. 되돌릴 수 없게 된 것(Comment 가 이미 있다 · 없다)은 걷고 그 앞의 것을.
+ *  쌓인 것은 되돌리기가 된 뒤에야 뺀다 — 저장이 막혀(예외) 되돌리지 못하면 그대로 남아 다시 누르면 다시 한다 */
 export function undo(site: string, deps: { setDone: (id: string, on: boolean) => Promise<unknown>; changed: (page: string) => void }): Promise<Undone | null> {
   return serial(async () => {
     const list = await stack();
-    for (let i = list.length - 1; i >= 0; i--) {
-      const e = list[i]!;
-      if (!sameSite(pageOf(e), site)) continue;
-      list.splice(i, 1);
-      await setStack(list);
-      if (e.k === 'remove') {
-        if (await getComment(e.c.id)) continue;
-        await putComment(e.c);
-        if (e.spot) await putBack(e.c.id, e.c.page, e.spot);
-        deps.changed(e.c.page);
-        return { k: 'remove' };
+    const before = list.length;
+    try {
+      for (let i = list.length - 1; i >= 0; i--) {
+        const e = list[i]!;
+        if (!sameSite(pageOf(e), site)) continue;
+        if (e.k === 'remove') {
+          if (await getComment(e.c.id)) {
+            list.splice(i, 1);
+            continue;
+          }
+          await putComment(e.c);
+          list.splice(i, 1);
+          // 차례 자리는 덤 — 끼우지 못해도 Comment 는 돌아왔다(맨 뒤에 보인다)
+          if (e.spot) await putBack(e.c.id, e.c.page, e.spot).catch((x: Error) => console.warn('테라리움: 되돌린 Comment 를 끌어 놓은 자리에 끼우지 못했다 — 맨 뒤에 둔다', { id: e.c.id, spot: e.spot, error: x?.message ?? x }));
+          deps.changed(e.c.page);
+          return { k: 'remove' };
+        }
+        const c = await getComment(e.id);
+        if (!c || !!c.done === e.on) {
+          list.splice(i, 1);
+          continue;
+        }
+        const r = await deps.setDone(e.id, e.on);
+        if (r && typeof r === 'object' && 'error' in r) throw new Error(String((r as { error: unknown }).error));
+        list.splice(i, 1);
+        return { k: 'done' };
       }
-      const c = await getComment(e.id);
-      if (!c || !!c.done === e.on) continue;
-      await deps.setDone(e.id, e.on);
-      return { k: 'done' };
+      return null;
+    } catch (x) {
+      console.warn('테라리움: 되돌리지 못했다 — 되돌릴 것은 그대로 남긴다', { site, error: (x as Error)?.message ?? x });
+      throw x;
+    } finally {
+      if (list.length !== before) await setStack(list);
     }
-    return null;
   });
 }
 
