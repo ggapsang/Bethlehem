@@ -5,7 +5,7 @@
  *   - 고르기: Alt+클릭 = 요소, Alt+드래그 = 영역. 피커를 켜면(Alt+Shift+C) Alt 없이. 고르는 동안 사이트는 클릭을 받지 않는다
  *   - 고르면 보이는 영역을 찍고(service worker 의 captureVisibleTab — 크롬이 막으면 페이지를 직접 그린다, shot.ts), 대상 옆 작성 창 → 저장
  *   - 마커: 지문(core/fingerprint)으로 요소를 다시 찾아 붙인다 — 새로고침 · 다시 방문해도
- *   - 녹화 중: 마커 · 창을 숨기고 커서 · 클릭 · 키를 그린다(탭 녹화에 함께 찍힌다)
+ *   - 녹화 중: 마커 · 창 · 고르기를 숨긴다 (커서 · 클릭 · 키 · 마우스 표시는 trace.ts — 모든 프레임)
  *   - 키보드 단축키를 멈춘 사이트(설정 — chrome.storage.local keysOff): Alt 로 고르기 · Alt 박스 · Alt 를 뗄 때 막기가 없다 — 사이트의 Alt 는 그대로.
  *     피커(패널 단추)로 고르기 · 테라리움 창 안의 키 · 열린 피커/창의 Esc 는 그대로
  * 그리는 것은 모두 닫힌 shadow root 안 — 사이트 CSS 와 섞이지 않는다.
@@ -570,84 +570,25 @@ const schedule = () => {
   if (!raf) raf = requestAnimationFrame(() => ((raf = 0), place()));
 };
 
-/* ── 녹화 중 조작 표시 ─────────────────────────────────────────────── */
-let rec: { cursor: HTMLElement; keys: HTMLElement; typing: { el: HTMLElement; at: number } | null } | null = null;
-const KEY_NAME: Record<string, string> = { ' ': 'Space', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Escape: 'Esc' };
+/* ── 녹화 중 ──────────────────────────────────────────────────────── */
+/** 녹화 중 — 마커 · 창 · 고르기를 숨긴다. 입력 표시(커서 · 키 · 마우스 알약)는 trace.ts 가 모든 프레임에서 그린다 */
+let rec = false;
 
 function setTrace(on: boolean): void {
-  if (on === !!rec) return;
+  if (on === rec) return;
+  rec = on;
   layer.classList.toggle('is-rec', on);
-  if (!on) {
-    rec?.cursor.remove();
-    rec?.keys.remove();
-    rec = null;
-    return;
-  }
+  if (!on) return;
   closePop();
   setPicker(false);
-  const cursor = el('div', 'cursor');
-  cursor.hidden = true;
-  cursor.innerHTML = '<svg width="22" height="22" viewBox="0 0 22 22"><path d="M3 2 L3 18 L7.5 13.8 L10.6 20.5 L13.4 19.2 L10.4 12.6 L16.5 12.6 Z"/></svg>';
-  const keys = el('div', 'keys');
-  layer.append(cursor, keys);
-  rec = { cursor, keys, typing: null };
-}
-function fade(k: HTMLElement): void {
-  clearTimeout(Number(k.dataset.t));
-  k.classList.remove('is-out');
-  k.dataset.t = String(setTimeout(() => {
-    k.classList.add('is-out');
-    setTimeout(() => k.remove(), 300);
-  }, 2600));
-}
-function traceKey(e: KeyboardEvent): void {
-  if (!rec || e.type !== 'keydown' || /^(Control|Shift|Alt|Meta|CapsLock|Process|Unidentified)$/.test(e.key)) return;
-  // shadow DOM 안의 칸도 — composedPath 의 첫 칸이 실제 입력 칸
-  const t = (e.composedPath()[0] ?? e.target) as Element | null;
-  const secret = !!t && t.tagName === 'INPUT' && (t as HTMLInputElement).type === 'password';
-  const text = e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey;
-  const now = Date.now();
-  if (text) {
-    const ch = secret ? '•' : e.key;
-    if (rec.typing?.el.isConnected && now - rec.typing.at < 1200) {
-      rec.typing.el.textContent += ch;
-      rec.typing.at = now;
-      return fade(rec.typing.el);
-    }
-    const k = el('span', 'key', ch);
-    rec.keys.append(k);
-    rec.typing = { el: k, at: now };
-    fade(k);
-  } else {
-    if (e.repeat && e.key !== 'Backspace') return;
-    const mods = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Meta'].filter(Boolean);
-    const k = el('span', 'key', [...mods, KEY_NAME[e.key] ?? (e.key.length === 1 ? e.key.toUpperCase() : e.key)].join('+'));
-    rec.keys.append(k);
-    rec.typing = null;
-    fade(k);
-  }
-  while (rec.keys.children.length > 5) rec.keys.firstElementChild!.remove();
-}
-function tracePoint(e: PointerEvent): void {
-  if (!rec) return;
-  const c = rec.cursor;
-  c.hidden = false;
-  c.style.transform = `translate(${e.clientX}px, ${e.clientY}px)`;
-  if (e.type === 'pointerdown') {
-    c.classList.add('is-down');
-    const r = el('span', 'ripple');
-    Object.assign(r.style, { left: `${e.clientX}px`, top: `${e.clientY}px` });
-    layer.append(r);
-    setTimeout(() => r.remove(), 700);
-  } else if (e.type === 'pointerup') c.classList.remove('is-down');
 }
 
 /* ── 연결 ─────────────────────────────────────────────────────────── */
 const opts = { capture: true } as const;
-const onPointerDown = (e: PointerEvent) => (tracePoint(e), onDown(e));
-const onPointerMove = (e: PointerEvent) => (tracePoint(e), onMove(e));
-const onPointerUp = (e: PointerEvent) => (tracePoint(e), onUp(e));
-const onKeyAll = (e: KeyboardEvent) => (traceKey(e), onKey(e));
+const onPointerDown = (e: PointerEvent) => onDown(e);
+const onPointerMove = (e: PointerEvent) => onMove(e);
+const onPointerUp = (e: PointerEvent) => onUp(e);
+const onKeyAll = (e: KeyboardEvent) => onKey(e);
 const mouseTypes = ['mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu'] as const;
 addEventListener('pointerdown', onPointerDown, opts);
 addEventListener('pointermove', onPointerMove, opts);

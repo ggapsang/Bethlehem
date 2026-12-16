@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>RecInput</title>
+<!-- 녹화 입력 표시 스모크(ext-recinput) — 사이트 쪽 듣기는 문서를 읽는 동안(페이지 스크립트 중 가장 먼저) 단다 -->
+<script>
+  const q = new URLSearchParams(location.search);
+  /** 사이트가 받은 이벤트 — 테라리움이 막거나(defaultPrevented) 가로채지 않는지 */
+  window.__log = [];
+  /* ?block — window 캡처 단계에서 모든 입력을 멈추는 사이트(stopImmediatePropagation) */
+  if (q.has('block')) {
+    window.__blocked = {};
+    for (const t of ['keydown', 'keyup', 'pointerdown', 'pointermove', 'pointerup', 'mousedown', 'mouseup', 'wheel', 'input', 'compositionstart', 'compositionupdate', 'compositionend', 'contextmenu'])
+      addEventListener(t, (e) => { window.__blocked[t] = (window.__blocked[t] || 0) + 1; e.stopImmediatePropagation(); }, true);
+  }
+  for (const t of ['keydown', 'keyup', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'auxclick', 'contextmenu', 'wheel', 'input', 'compositionend'])
+    addEventListener(t, (e) => window.__log.push({ t, prevented: e.defaultPrevented, key: e.key, x: e.clientX, y: e.clientY, b: e.buttons }), false);
+  /** 영상의 몇 번째 단계인지 — 왼쪽 위 8칸(흰 = 1)로 그린다. 영상에서 단계마다 마지막 프레임을 고른다 */
+  window.setStep = (n) => { for (let i = 0; i < 8; i++) document.getElementById('b' + i).style.background = (n >> i) & 1 ? '#fff' : '#000'; };
+</script>
+<style>
+  html, body { margin: 0; font: 16px system-ui, sans-serif; }
+  body { background: #F7F8FA; color: #1E2430; height: 2400px; }
+  body.dark { background: #121417; color: #E6E8EB; }
+  #code { position: fixed; left: 8px; top: 8px; display: flex; gap: 4px; padding: 4px; background: #808080; z-index: 5; }
+  #code i { width: 24px; height: 24px; background: #000; display: block; }
+  /* 알약 아래 — 가로 줄무늬(8px). 알약이 반투명이면 줄무늬가 비쳐 보인다 */
+  #band { position: fixed; left: 0; right: 0; bottom: 0; height: 130px; background: repeating-linear-gradient(to bottom, #FFFFFF 0 8px, #B8C4DC 8px 16px); }
+  body.dark #band { background: repeating-linear-gradient(to bottom, #121417 0 8px, #3C4664 8px 16px); }
+  #form { position: fixed; left: 40px; top: 60px; display: flex; gap: 12px; }
+  input { font: 16px system-ui; padding: 6px; width: 180px; }
+  #area { position: fixed; left: 200px; top: 300px; width: 700px; height: 300px; border: 1px dashed #999; }
+  iframe { position: fixed; border: 3px solid #556; padding: 5px; background: #fff; left: 1000px; width: 300px; height: 160px; }
+  #f1 { top: 120px; } #f2 { top: 330px; } #f3 { top: 540px; }
+</style>
+</head>
+<body>
+<div id="code"><i id="b0"></i><i id="b1"></i><i id="b2"></i><i id="b3"></i><i id="b4"></i><i id="b5"></i><i id="b6"></i><i id="b7"></i></div>
+<div id="form"><input id="t" placeholder="text"><input id="k" placeholder="한글"><input id="pw" type="password" placeholder="password"></div>
+<div id="area"></div>
+<div id="band"></div>
+<script>
+  if (q.has('dark')) document.body.classList.add('dark');
+  /* ?frames&xo=<다른 출처> — 같은 출처 프레임 하나 · 다른 출처 프레임 하나 */
+  window.addFrame = (id, src) => { const f = document.createElement('iframe'); f.id = id; f.src = src; document.body.append(f); return new Promise((ok) => (f.onload = ok)); };
+  if (q.has('frames')) { addFrame('f1', 'frame.html'); addFrame('f2', q.get('xo') + 'frame.html'); }
+</script>
+</body>
+</html>

@@ -158,6 +158,8 @@ export type ToWorker =
   /** display — 패널에서 눌렀다: tabCapture 가 막히면 화면 공유(getDisplayMedia)로 하라고 돌려준다 */
   | { t: 'rec'; tabId?: number; display?: boolean }
   | { t: 'recState' }
+  /** 녹화 입력 표시(trace.ts) — 녹화하는 탭에 새 프레임이 열렸다: 모든 프레임에 trace.js 를 다시 넣는다(이미 있으면 그대로) */
+  | { t: 'traceFrames' }
   /** 패널이 화면 공유로 녹화를 시작했다 / 끝냈다 (조각은 recdb 에 있다) */
   | { t: 'recStarted'; tabId?: number; w: number; h: number }
   | { t: 'recFinish'; ms?: number }
@@ -181,7 +183,7 @@ export type ToWorker =
   | { t: 'jiraSync'; site: string };
 
 /** service worker · 패널 → content script */
-export type ToContent = { t: 'picker'; on?: boolean } | { t: 'esc' } | { t: 'select'; id: string } | { t: 'refresh' } | { t: 'trace'; on: boolean } | { t: 'off' } | { t: 'state' };
+export type ToContent = { t: 'picker'; on?: boolean } | { t: 'esc' } | { t: 'select'; id: string } | { t: 'refresh' } | { t: 'trace'; on: boolean } | { t: 'off' } | { t: 'state' } | { t: 'traceState' };
 
 /** service worker → offscreen */
 export type ToOffscreen = { to: 'offscreen'; t: 'start'; streamId: string; w: number; h: number } | { to: 'offscreen'; t: 'stop' };

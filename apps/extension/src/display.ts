@@ -47,21 +47,43 @@ export const cancelled = (e: unknown) => /^(NotAllowedError|AbortError)$/.test((
 /** 화면 공유로 녹화를 시작한다 — 누른 클릭 안에서 부른다(고르기 창). fallback = 누를 때 패널이 보던 탭 */
 export async function startDisplay(want: RecDisplay, fallback: chrome.tabs.Tab | undefined, onEnd: (r: RecState | { error: string }) => void): Promise<RecState | { error: string }> {
   if (cur) return { error: '이미 녹화 중입니다.' };
+  // 크롬은 담는 탭의 id 를 알려 주지 않는다 — 고른 탭을 앞으로 가져오게(focus-captured-surface) 하고 그 앞 탭을 녹화하는 탭으로 본다.
+  // 녹화 중 '이 탭 대신 공유'로 담는 탭을 바꾸면 입력 표시는 앞의 탭에 남는다 — 바꾸기를 뺀다(surfaceSwitching: exclude)
+  const Ctl = (globalThis as unknown as { CaptureController?: new () => { setFocusBehavior(b: string): void } }).CaptureController;
+  const controller = Ctl ? new Ctl() : undefined;
+  const switched = new Promise<number | null>((ok) => {
+    const on = (a: { tabId: number }) => {
+      chrome.tabs.onActivated.removeListener(on);
+      ok(a.tabId);
+    };
+    chrome.tabs.onActivated.addListener(on);
+    setTimeout(() => (chrome.tabs.onActivated.removeListener(on), ok(null)), 60_000);
+  });
   const stream = await navigator.mediaDevices.getDisplayMedia({
     video: { displaySurface: 'browser', width: { ideal: want.w, max: MAX_W }, height: { ideal: want.h }, frameRate: { ideal: 30, max: 30 } },
     audio: false,
     selfBrowserSurface: 'exclude',
-    surfaceSwitching: 'include',
+    surfaceSwitching: 'exclude',
     preferCurrentTab: false,
+    ...(controller ? { controller } : {}),
   } as DisplayMediaStreamOptions);
+  try {
+    controller?.setFocusBehavior('focus-captured-surface');
+  } catch (e) {
+    warn('화면 공유 — 고른 탭을 앞으로 가져오게 하지 못했다(녹화하는 탭을 잘못 볼 수 있다)', errText(e));
+  }
   const track = stream.getVideoTracks()[0];
-  const s = track.getSettings();
+  const s = track.getSettings() as MediaTrackSettings & { displaySurface?: string };
   const w = s.width ?? want.w;
   const h = s.height ?? want.h;
-  // 고른 탭 — 크롬은 고른 탭을 앞으로 가져온다. 그 창의 앞 탭, 웹 페이지가 아니면 누를 때 보던 탭
-  await new Promise((ok) => setTimeout(ok, 300));
+  // 고른 탭 — 크롬이 앞으로 가져온다(다른 탭이면 onActivated). 그 창의 앞 탭, 웹 페이지가 아니면 누를 때 보던 탭
+  const moved = await Promise.race([switched, new Promise<null>((ok) => setTimeout(() => ok(null), 400))]);
   const [front] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(logged('화면 공유 — 고른 탭 읽기', [] as chrome.tabs.Tab[]));
   const target = /^https?:/.test(front?.url ?? '') ? front : fallback;
+  const why = { surface: s.displaySurface, label: track.label, front: front ? { id: front.id, url: front.url } : null, moved, fallback: fallback ? { id: fallback.id, url: fallback.url } : null };
+  if (s.displaySurface && s.displaySurface !== 'browser') warn('화면 공유 — 탭이 아닌 것(창 · 화면)을 골랐다: 입력 표시는 패널 옆 탭에만 그려진다', why);
+  else if (target !== front) warn('화면 공유 — 앞 탭이 웹 페이지가 아니라 누를 때 보던 탭을 녹화하는 탭으로 본다', why);
+  else console.info('테라리움: 화면 공유 — 녹화하는 탭', { tabId: target?.id, ...why });
   await keepLeftover();
   const type = pickMime();
   const mr = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: bitrateFor(w, h) });
